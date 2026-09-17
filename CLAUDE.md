@@ -130,6 +130,7 @@ Invalid input warns and falls back to the default rather than failing. See `osm:
 | I/K | Look up/down (pitch) |
 | N | Toggle street/building name labels (off by default) |
 | M | Toggle full-screen braille map overview (see `mapview.rs`) — movement keys still work while it's up |
+| [ / ] | In map view: zoom out/in (whole-city overview <-> a local radius around the camera) |
 | Q / Esc | Quit |
 
 ## Implementation phases
@@ -273,6 +274,12 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
   `drawille` sub-cell dot resolution, real roads/building outlines/green areas/signal phases/player
   heading, all colour-verified live against real Manhattan data. This is what finally pulled in
   `drawille` (see the open item below, now done).
+- Added zoom (`[`/`]`) to the map view, per-class road colours, real per-building material colours,
+  and on-map street/place labels — user feedback (with an actual MapSCII screenshot as the target)
+  that the whole-extent overview alone wasn't "recognizable on a house orientation basis": at
+  whole-city scale a house is a dot or two, not a shape you can match to real life. Verified live:
+  real street labels ("Park Avenue", "East 32nd Street") rendered at the correct position at a 31m
+  zoom radius, and real colour variety confirmed in the output, not just that it compiled.
 
 ## Open questions / next steps
 
