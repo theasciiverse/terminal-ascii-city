@@ -253,9 +253,20 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
   already fetched and unused. Caught a real bug while verifying: anchoring a street's label at its
   way's geometric midpoint could put it 100+m from the camera even when the camera was right next
   to one end of a long way; fixed by anchoring at the nearest point along the road instead.
-- Added a north-up minimap (small circular radar, top-right corner) per user request for something
-  to orient by — nearby streets/buildings/signal-junction phases, an `N` marker, an 8-way heading
-  arrow. Always on (no toggle yet).
+- Added a north-up minimap (small circular radar, top-right corner, later moved to bottom-right per
+  user request) for something to orient by — nearby streets/buildings/signal-junction phases, an
+  `N` marker, an 8-way heading arrow. Always on (no toggle yet).
+- Added a city picker (CLI argument: preset name, "lat,lon", explicit bbox, or `procedural`) per
+  user request — see "Running with a different city" above.
+- Sky switched from the sparse ASCII ramp to solid full blocks with a properly day/night-blended
+  gradient — the ramp-shaded sky read as dark/empty even at real midday, which is what was actually
+  causing "it feels like night," not a day/night calculation bug.
+- Richer/more saturated material palette with per-building variation, lit windows at night
+  (`renderer::window_glow`, emissive — full brightness regardless of ambient), and brighter
+  full-block lamps/signals — all per user request for "more light color."
+- Fetched and rendered parks/forests/water/trees (`world::GreenArea`, `world::Tree`) — a
+  vegetation-free area rendered as one featureless pavement expanse, both ugly and genuinely
+  disorienting. Verified live at a real sparse suburb: 161 green areas, 103 trees.
 
 ## Open questions / next steps
 
