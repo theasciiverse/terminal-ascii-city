@@ -27,19 +27,73 @@ struct Hit {
     dist: f64,
     color: (u8, u8, u8),
     normal: Vec3,
+    /// A lit window: drawn at full brightness regardless of ambient light,
+    /// like a real window glowing against a dim exterior. `None` for
+    /// everything else (unlit facade, ground). See `window_glow`.
+    emissive: Option<(u8, u8, u8)>,
 }
 
-fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], roads: &[&Road], world: &World) -> Option<Hit> {
+/// A lit-window pattern on a vertical wall, purely a function of world
+/// position (and which axis the wall faces) — no per-building identity
+/// needed, since two different buildings essentially never share the exact
+/// same wall-aligned world coordinates, so the pattern naturally varies
+/// building to building anyway. Only vertical faces qualify (roof/ground
+/// normals are skipped). `night_amt` (0 day .. 1 night) gates both whether a
+/// window can be lit at all and how bright it reads once it is — real lit
+/// windows are a night phenomenon, not a full-daylight one.
+fn window_glow(pos: Vec3, normal: Vec3, night_amt: f64) -> Option<(u8, u8, u8)> {
+    if night_amt <= 0.02 || normal.y.abs() > 0.5 {
+        return None;
+    }
+    const FLOOR_H: f64 = 3.2;
+    const WINDOW_SPACING: f64 = 2.5;
+
+    let floor_frac = (pos.y / FLOOR_H).rem_euclid(1.0);
+    if !(0.25..0.75).contains(&floor_frac) {
+        return None; // between window bands (spandrel/floor slab)
+    }
+    let floor_idx = (pos.y / FLOOR_H).floor() as i64;
+
+    let along = if normal.x.abs() > normal.z.abs() { pos.z } else { pos.x };
+    let window_frac = (along / WINDOW_SPACING).rem_euclid(1.0);
+    if !(0.15..0.85).contains(&window_frac) {
+        return None; // between windows (wall/mullion)
+    }
+    let window_idx = (along / WINDOW_SPACING).floor() as i64;
+
+    let h = (floor_idx as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (window_idx as u64).wrapping_mul(0xC2B2AE3D27D4EB4F);
+    if h % 3 != 0 {
+        return None; // most windows are dark at any given moment
+    }
+
+    let warm = (255.0, 205.0, 130.0);
+    Some((
+        (warm.0 * night_amt) as u8,
+        (warm.1 * night_amt) as u8,
+        (warm.2 * night_amt) as u8,
+    ))
+}
+
+fn cast(
+    origin: Vec3,
+    dir: Vec3,
+    buildings: &[&Building],
+    roads: &[&Road],
+    world: &World,
+    night_amt: f64,
+) -> Option<Hit> {
     let mut best: Option<Hit> = None;
 
     for b in buildings {
         if let Some(t) = ray_aabb(origin, dir, b.min, b.max) {
             if t < MAX_DIST && best.as_ref().is_none_or(|h| t < h.dist) {
                 let hit_pos = origin + dir * t;
+                let normal = aabb_normal(hit_pos, b.min, b.max);
                 best = Some(Hit {
                     dist: t,
                     color: b.color,
-                    normal: aabb_normal(hit_pos, b.min, b.max),
+                    normal,
+                    emissive: window_glow(hit_pos, normal, night_amt),
                 });
             }
         }
@@ -55,6 +109,7 @@ fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], roads: &[&Road], world
                 dist: t,
                 color,
                 normal: Vec3::new(0.0, 1.0, 0.0),
+                emissive: None,
             });
         }
     }
@@ -245,11 +300,18 @@ pub fn render_scene(
             let ndc_y = 1.0 - ((cy as f64 + 0.5) / h) * 2.0;
             let dir = cam_local.ray_dir(ndc_x, ndc_y);
 
-            let (color, glyph) = match cast(camera.pos, dir, &candidates, &road_candidates, world) {
+            let (color, glyph) = match cast(camera.pos, dir, &candidates, &road_candidates, world, 1.0 - day_amt) {
                 Some(hit) => {
-                    let diffuse = hit.normal.dot(sun).max(0.0);
-                    let brightness = ambient + diffuse * diffuse_weight;
-                    shade(hit.color, brightness, hit.dist)
+                    if let Some(emissive) = hit.emissive {
+                        // A lit window: full brightness regardless of ambient
+                        // (a real window glows on its own), only distance
+                        // fog still applies.
+                        shade(emissive, 1.0, hit.dist)
+                    } else {
+                        let diffuse = hit.normal.dot(sun).max(0.0);
+                        let brightness = ambient + diffuse * diffuse_weight;
+                        shade(hit.color, brightness, hit.dist)
+                    }
                 }
                 None => (sky_color(dir, day_amt), '█'),
             };
@@ -297,10 +359,13 @@ pub fn render_scene(
     // street geometry (see `osm::place_lamps`). Brighter once it's actually
     // dark out, same `day_amt` driving the sky/ambient above, so they read as
     // *lit* lamps rather than a fixed decoration.
+    // Raised the daytime floor and the night ceiling, and switched to a solid
+    // block glyph like the signal lights, same reasoning: a ramp/point glyph
+    // reads as a dim speck rather than an actual light source.
     let lamp_color = {
         let t = 1.0 - day_amt;
-        let base = (120.0, 100.0, 60.0);
-        let lit = (255.0, 210.0, 140.0);
+        let base = (170.0, 145.0, 90.0);
+        let lit = (255.0, 220.0, 160.0);
         (
             (base.0 + (lit.0 - base.0) * t) as u8,
             (base.1 + (lit.1 - base.1) * t) as u8,
@@ -312,7 +377,7 @@ pub fn render_scene(
         if (pos - camera.pos).mag() > MAX_DIST {
             continue;
         }
-        draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, lamp_color, '*');
+        draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, lamp_color, '█');
     }
 
     // Street/building name labels — off by default (`N` toggles), and capped

@@ -227,12 +227,14 @@ fn material_color(tags: &HashMap<String, String>) -> (u8, u8, u8) {
         .unwrap_or_default();
     let combined = format!("{mat}{b}");
 
-    const GLASS: (u8, u8, u8) = (140, 150, 190);
-    const BRICK: (u8, u8, u8) = (160, 90, 70);
-    const CONCRETE: (u8, u8, u8) = (130, 130, 135);
-    const METAL: (u8, u8, u8) = (150, 150, 155);
-    const WOOD: (u8, u8, u8) = (150, 120, 80);
-    const STONE: (u8, u8, u8) = (180, 170, 150);
+    // Richer/more saturated than the original tones — user feedback
+    // (2026-09-17) was that the whole scene read as too muted/monochrome.
+    const GLASS: (u8, u8, u8) = (110, 155, 220);
+    const BRICK: (u8, u8, u8) = (185, 78, 55);
+    const CONCRETE: (u8, u8, u8) = (140, 138, 130);
+    const METAL: (u8, u8, u8) = (165, 172, 185);
+    const WOOD: (u8, u8, u8) = (170, 120, 60);
+    const STONE: (u8, u8, u8) = (205, 180, 135);
 
     let has = |needles: &[&str]| needles.iter().any(|n| combined.contains(n));
 
@@ -270,6 +272,24 @@ fn material_color(tags: &HashMap<String, String>) -> (u8, u8, u8) {
         return GLASS;
     }
     STONE
+}
+
+/// Per-building brightness variation (+-12%) so buildings sharing a material
+/// class aren't perfectly identical — seeded from the building's own
+/// footprint position, so it's stable across frames without storing anything.
+fn tint(color: (u8, u8, u8), seed_x: f64, seed_z: f64) -> (u8, u8, u8) {
+    let xi = (seed_x * 10.0) as i64;
+    let zi = (seed_z * 10.0) as i64;
+    let mut h = (xi as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (zi as u64).wrapping_mul(0xC2B2AE3D27D4EB4F);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51AFD7ED558CCD);
+    h ^= h >> 33;
+    let factor = 0.88 + (h % 1000) as f64 / 1000.0 * 0.24; // 0.88 .. 1.12
+    (
+        (color.0 as f64 * factor).min(255.0) as u8,
+        (color.1 as f64 * factor).min(255.0) as u8,
+        (color.2 as f64 * factor).min(255.0) as u8,
+    )
 }
 
 /// Road width in metres by highway class — same `ROAD_W` table `osm.js` uses.
@@ -416,7 +436,7 @@ pub fn load_demo_city() -> Result<DemoCity, String> {
         }
 
         let height = height_of_metres(&el.tags);
-        let color = material_color(&el.tags);
+        let color = tint(material_color(&el.tags), min_x, min_z);
         buildings.push(Building {
             min: Vec3::new(min_x, 0.0, min_z),
             max: Vec3::new(max_x, height, max_z),

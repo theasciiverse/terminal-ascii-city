@@ -250,15 +250,23 @@ impl World {
 }
 
 fn palette(h: u64) -> (u8, u8, u8) {
-    // A handful of plausible facade tones rather than one flat colour per city.
+    // A handful of plausible facade tones rather than one flat colour per
+    // city — richer/more saturated than the original set (2026-09-17 feedback
+    // that the whole scene read as too muted), matching `osm.rs::material_color`.
     const TONES: &[(u8, u8, u8)] = &[
-        (180, 170, 150), // sandstone
-        (140, 150, 160), // glass/steel
-        (160, 100, 80),  // brick
-        (120, 120, 130), // concrete
-        (170, 160, 190), // dusk glass
+        (205, 180, 135), // sandstone
+        (110, 155, 220), // glass/steel
+        (185, 78, 55),   // brick
+        (140, 138, 130), // concrete
+        (165, 140, 210), // dusk glass
     ];
-    TONES[(h as usize) % TONES.len()]
+    let factor = 0.88 + (h % 1000) as f64 / 1000.0 * 0.24; // 0.88 .. 1.12
+    let (r, g, b) = TONES[(h as usize) % TONES.len()];
+    (
+        (r as f64 * factor).min(255.0) as u8,
+        (g as f64 * factor).min(255.0) as u8,
+        (b as f64 * factor).min(255.0) as u8,
+    )
 }
 
 /// Ray vs. axis-aligned box (slab method). Returns the near-hit distance if
