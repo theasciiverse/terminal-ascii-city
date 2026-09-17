@@ -129,6 +129,7 @@ Invalid input warns and falls back to the default rather than failing. See `osm:
 | J/L | Turn left/right (yaw) |
 | I/K | Look up/down (pitch) |
 | N | Toggle street/building name labels (off by default) |
+| M | Toggle full-screen braille map overview (see `mapview.rs`) — movement keys still work while it's up |
 | Q / Esc | Quit |
 
 ## Implementation phases
@@ -267,6 +268,11 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
 - Fetched and rendered parks/forests/water/trees (`world::GreenArea`, `world::Tree`) — a
   vegetation-free area rendered as one featureless pavement expanse, both ugly and genuinely
   disorienting. Verified live at a real sparse suburb: 161 green areas, 103 trees.
+- Added a full-screen braille map overview (`M` key, `src/mapview.rs`) per user request ("a full
+  map overview a la mapscii... at a high resolution") — fits the whole loaded city extent at once,
+  `drawille` sub-cell dot resolution, real roads/building outlines/green areas/signal phases/player
+  heading, all colour-verified live against real Manhattan data. This is what finally pulled in
+  `drawille` (see the open item below, now done).
 
 ## Open questions / next steps
 
@@ -285,8 +291,8 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
       area or curves precisely
 - [ ] Moving vehicles/pedestrians along the road graph — `src/agents.js` still unread; the graph
       itself (Phase 3) is ready to route them once that's picked up
-- [ ] `drawille` isn't a dependency yet either — v1 is ASCII-ramp-only per scope; add it when
-      street/edge wireframe overlays are actually needed
+- [x] `drawille` — added (2026-09-17) for the full-screen map overview, see above. The main
+      first-person view is still ASCII-ramp-only per original v1 scope; no wireframe overlay there yet
 - [ ] Visual polish, building-shape fidelity, and movement/camera feel — user explicitly deferred
       this pass until "more is in place" (2026-09-17); revisit after Phase 3/4
 
