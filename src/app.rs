@@ -30,6 +30,11 @@ pub struct App {
     /// view — toggled with `N`, same key `ascii-city-2`'s own controls table
     /// uses for "Toggle street signs".
     pub show_labels: bool,
+    /// Full-screen map overview vs. the normal first-person view — toggled
+    /// with `M`. User request, 2026-09-17: "a full map overview a la
+    /// mapscii... at a high resolution." Movement keys keep working while
+    /// it's up (the player marker moves live), same as a real GPS view.
+    pub show_map: bool,
 }
 
 impl App {
@@ -81,6 +86,7 @@ impl App {
             world,
             running: true,
             show_labels: false,
+            show_map: false,
         }
     }
 
@@ -105,6 +111,10 @@ impl App {
             KeyCode::Char('n') => {
                 self.show_labels = !self.show_labels;
                 debug!("labels toggled: {}", self.show_labels);
+            }
+            KeyCode::Char('m') => {
+                self.show_map = !self.show_map;
+                debug!("map overview toggled: {}", self.show_map);
             }
             KeyCode::Char('q') | KeyCode::Esc => {
                 debug!("quit requested");

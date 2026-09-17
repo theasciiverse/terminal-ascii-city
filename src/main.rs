@@ -1,6 +1,7 @@
 mod app;
 mod astro;
 mod camera;
+mod mapview;
 mod math;
 mod osm;
 mod renderer;
@@ -91,9 +92,14 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, city: osm::CitySel
             .unwrap_or(0.0);
         terminal.draw(|f| {
             let area = f.area();
-            renderer::render_scene(f, area, &app.camera, &app.world, now_secs, app.show_labels);
+            if app.show_map {
+                let buf = f.buffer_mut();
+                mapview::render_map_view(buf, area, &app.camera, &app.world, now_secs);
+            } else {
+                renderer::render_scene(f, area, &app.camera, &app.world, now_secs, app.show_labels);
+            }
             let status = format!(
-                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, N labels, Q quit ",
+                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, N labels, M map, Q quit ",
                 app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch,
                 last_render_ms, app.world.buildings.len()
             );
