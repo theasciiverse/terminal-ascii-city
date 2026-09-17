@@ -1,10 +1,13 @@
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 use ratatui::Frame;
 
+use crate::astro;
 use crate::camera::Camera;
 use crate::math::Vec3;
-use crate::world::{aabb_normal, ray_aabb, Building, World};
+use crate::signals;
+use crate::world::{aabb_normal, ray_aabb, Building, Road, World};
 
 /// Brightness-to-glyph luminance ramp, darkest to brightest. Same technique
 /// independently confirmed by two other prior-art raycasters (see CLAUDE.md);
@@ -18,17 +21,13 @@ const CHAR_ASPECT: f64 = 0.5;
 const MAX_DIST: f64 = 120.0;
 const FOG_COLOR: (u8, u8, u8) = (20, 22, 28);
 
-fn sun_dir() -> Vec3 {
-    Vec3::new(0.4, 0.8, 0.3).normalize()
-}
-
 struct Hit {
     dist: f64,
     color: (u8, u8, u8),
     normal: Vec3,
 }
 
-fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], world: &World) -> Option<Hit> {
+fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], roads: &[&Road], world: &World) -> Option<Hit> {
     let mut best: Option<Hit> = None;
 
     for b in buildings {
@@ -49,7 +48,7 @@ fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], world: &World) -> Opti
         let t = -origin.y / dir.y;
         if t > 0.001 && t < MAX_DIST && best.as_ref().is_none_or(|h| t < h.dist) {
             let hit = origin + dir * t;
-            let color = ground_color(hit, world);
+            let color = ground_color(hit, world, roads);
             best = Some(Hit {
                 dist: t,
                 color,
@@ -61,12 +60,38 @@ fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], world: &World) -> Opti
     best
 }
 
-fn ground_color(hit: Vec3, world: &World) -> (u8, u8, u8) {
+/// Shortest distance from (px, pz) to the segment (ax, az)-(bx, bz).
+fn dist_point_to_segment(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    let dx = bx - ax;
+    let dz = bz - az;
+    let len2 = dx * dx + dz * dz;
+    if len2 < 1e-9 {
+        return ((px - ax).powi(2) + (pz - az).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (pz - az) * dz) / len2).clamp(0.0, 1.0);
+    let (cx, cz) = (ax + dx * t, az + dz * t);
+    ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt()
+}
+
+fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
     if !world.procedural {
-        // A real OSM extract has no procedural block grid to derive a
-        // street/sidewalk pattern from — real street polygons are Phase 3
-        // (see CLAUDE.md's road-graph work). Flat pavement stands in for now.
-        return (55, 54, 50);
+        // Real street geometry (Phase 3): find the nearest road within its
+        // own width and colour by whether it carries vehicles or not, rather
+        // than the single flat placeholder tone Phase 2 used.
+        let mut nearest: Option<(f64, bool)> = None;
+        for r in roads {
+            for seg in r.pts.windows(2) {
+                let d = dist_point_to_segment(hit.x, hit.z, seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+                if d <= r.width * 0.5 && nearest.map(|(nd, _)| d < nd).unwrap_or(true) {
+                    nearest = Some((d, r.drivable));
+                }
+            }
+        }
+        return match nearest {
+            Some((_, true)) => (42, 42, 45),   // asphalt carriageway
+            Some((_, false)) => (95, 90, 78),  // sidewalk / footway pavement
+            None => (58, 64, 54),              // off-street ground (courtyard, plaza)
+        };
     }
     let half_street = world.street_width * 0.5;
     let fx = (hit.x.rem_euclid(world.block_size) - world.block_size / 2.0).abs();
@@ -124,7 +149,14 @@ fn shade(base: (u8, u8, u8), brightness: f64, dist: f64) -> ((u8, u8, u8), char)
     (color, RAMP[idx])
 }
 
-pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &World) {
+/// 0 (full night) .. 1 (sun comfortably up), smoothed across the
+/// sunrise/sunset transition rather than a hard cutoff at the horizon.
+fn day_amount(sun_altitude_y: f64) -> f64 {
+    let t = ((sun_altitude_y + 0.15) / 0.30).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &World, now_secs: f64) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -132,7 +164,16 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
     let w = area.width as f64;
     let h = area.height as f64;
     let aspect = (w * CHAR_ASPECT) / h;
-    let sun = sun_dir();
+    // Real sun position (Phase 3) replaces the fixed angle Phase 0-2 used —
+    // confirmed from user feedback that the fixed angle read as permanent
+    // dusk/night lighting. `day_amt` scales both the ambient floor and the
+    // sky brightness so real local night is actually dark and real daytime
+    // is actually bright, rather than the same fixed middling exposure
+    // regardless of when the sun really is.
+    let sun = astro::sun_direction_now(world.lat0, world.lon0);
+    let day_amt = day_amount(sun.y);
+    let ambient = 0.20 + 0.35 * day_amt;
+    let diffuse_weight = 0.15 + 0.30 * day_amt;
     let buf = frame.buffer_mut();
 
     let cam_local = Camera {
@@ -153,6 +194,7 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
     // measures to each building's nearest surface point (not its centre), so
     // MAX_DIST is the exact radius that can't miss anything a ray could hit.
     let candidates = world.buildings_within(camera.pos, MAX_DIST);
+    let road_candidates = world.roads_within(camera.pos, MAX_DIST);
 
     for cy in 0..area.height {
         for cx in 0..area.width {
@@ -160,19 +202,15 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
             let ndc_y = 1.0 - ((cy as f64 + 0.5) / h) * 2.0;
             let dir = cam_local.ray_dir(ndc_x, ndc_y);
 
-            let (color, glyph) = match cast(camera.pos, dir, &candidates, world) {
+            let (color, glyph) = match cast(camera.pos, dir, &candidates, &road_candidates, world) {
                 Some(hit) => {
                     let diffuse = hit.normal.dot(sun).max(0.0);
-                    // Raised from 0.35: at that floor, any face not roughly
-                    // facing the fixed sun (most of them, in a real street
-                    // grid) read as near-black on screen. 0.55 keeps facing
-                    // variation visible while not losing unlit faces entirely.
-                    let brightness = 0.55 + diffuse * 0.45;
+                    let brightness = ambient + diffuse * diffuse_weight;
                     shade(hit.color, brightness, hit.dist)
                 }
                 None => {
                     let sky = sky_color(dir);
-                    shade(sky, 1.0, 0.0)
+                    shade(sky, 0.35 + 0.65 * day_amt, 0.0)
                 }
             };
 
@@ -187,5 +225,92 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
                 cell.set_bg(Color::Rgb(FOG_COLOR.0, FOG_COLOR.1, FOG_COLOR.2));
             }
         }
+    }
+
+    // Traffic signal lamps, drawn from the real signal-junction graph (Phase
+    // 3) — one point per approach, coloured by that approach's real phase.
+    const SIGNAL_HEIGHT: f64 = 4.0;
+    const SIGNAL_REACH: f64 = 3.0;
+    for jn in &world.road_graph.signal_junctions {
+        let base = Vec3::new(jn.x, SIGNAL_HEIGHT, jn.z);
+        if (base - camera.pos).mag() > MAX_DIST {
+            continue;
+        }
+        for approach in &jn.approaches {
+            let pos = Vec3::new(
+                jn.x + approach.dx * SIGNAL_REACH,
+                SIGNAL_HEIGHT,
+                jn.z + approach.dz * SIGNAL_REACH,
+            );
+            let phase = signals::signal_state(now_secs, approach.group, jn.offset);
+            draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, phase.color(), '@');
+        }
+    }
+
+    // Street lamps (Phase 3) — not real OSM furniture, spaced along real
+    // street geometry (see `osm::place_lamps`). Brighter once it's actually
+    // dark out, same `day_amt` driving the sky/ambient above, so they read as
+    // *lit* lamps rather than a fixed decoration.
+    let lamp_color = {
+        let t = 1.0 - day_amt;
+        let base = (120.0, 100.0, 60.0);
+        let lit = (255.0, 210.0, 140.0);
+        (
+            (base.0 + (lit.0 - base.0) * t) as u8,
+            (base.1 + (lit.1 - base.1) * t) as u8,
+            (base.2 + (lit.2 - base.2) * t) as u8,
+        )
+    };
+    for lamp in &world.lamps {
+        let pos = Vec3::new(lamp.x, 3.0, lamp.z);
+        if (pos - camera.pos).mag() > MAX_DIST {
+            continue;
+        }
+        draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, lamp_color, '*');
+    }
+}
+
+/// Place a single-cell coloured sprite at `world_pos`'s projected screen
+/// position, if it's in front of the camera, inside the FOV, and not
+/// occluded by anything nearer in `buildings`. Used for traffic-signal lamps
+/// and street lamps — point lights rather than raycast surfaces, so they're
+/// drawn as a small pass over the already-rendered frame instead of being
+/// part of `cast`.
+#[allow(clippy::too_many_arguments)]
+fn draw_point(
+    buf: &mut Buffer,
+    area: Rect,
+    cam: &Camera,
+    origin: Vec3,
+    world_pos: Vec3,
+    buildings: &[&Building],
+    color: (u8, u8, u8),
+    glyph: char,
+) {
+    let Some((ndc_x, ndc_y)) = cam.project_point(world_pos) else {
+        return;
+    };
+    let dist = (world_pos - origin).mag();
+    let dir = (world_pos - origin) / dist;
+    for b in buildings {
+        if let Some(t) = ray_aabb(origin, dir, b.min, b.max) {
+            if t < dist - 0.5 {
+                return; // something nearer blocks the line of sight
+            }
+        }
+    }
+
+    let w = area.width as f64;
+    let h = area.height as f64;
+    let cx = ((ndc_x + 1.0) * 0.5 * w) as i64;
+    let cy = ((1.0 - (ndc_y + 1.0) * 0.5) * h) as i64;
+    if cx < 0 || cy < 0 || cx >= area.width as i64 || cy >= area.height as i64 {
+        return;
+    }
+    let screen_x = area.x + cx as u16;
+    let screen_y = area.y + cy as u16;
+    if let Some(cell) = buf.cell_mut(Position { x: screen_x, y: screen_y }) {
+        cell.set_char(glyph);
+        cell.set_fg(Color::Rgb(color.0, color.1, color.2));
     }
 }

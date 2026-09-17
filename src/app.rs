@@ -35,10 +35,13 @@ impl App {
     /// procedural city") rather than a hard failure to launch.
     pub fn new(seed: u64) -> Self {
         let (world, spawn) = match osm::load_demo_city() {
-            Ok(buildings) if !buildings.is_empty() => {
-                debug!("osm: loaded {} buildings for the demo city", buildings.len());
-                let spawn = osm::find_open_spawn(&buildings);
-                (World::from_osm(buildings), spawn)
+            Ok(city) if !city.buildings.is_empty() => {
+                debug!("osm: loaded {} buildings for the demo city", city.buildings.len());
+                let spawn = osm::find_open_spawn(&city.buildings);
+                (
+                    World::from_osm(city.buildings, city.roads, city.lamps, city.road_graph, city.lat0, city.lon0),
+                    spawn,
+                )
             }
             Ok(_) => {
                 warn!("osm: demo city query returned no buildings, falling back to procedural");

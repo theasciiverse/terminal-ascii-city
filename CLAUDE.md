@@ -187,9 +187,42 @@ multipolygon (relation) buildings are skipped rather than assembled from their m
 footprint shapes (vs. bounding boxes) also not attempted — see the file-level doc comment on
 `osm::load_demo_city` for why that's a deliberate simplification, not an oversight.
 
-### Phase 3 — Traffic graph, signals, real day/night (not started)
-Port the directed street graph and signal phasing logic; swap the fixed sun direction for
-`chrono-tz`-driven real solar position for the loaded city.
+### Phase 3 — Traffic graph, signals, real day/night ✓ DONE
+`src/astro.rs`: direct port of `astro.js`'s `julianDay`/`sunPos`/`lst`/`altAz` — real sun altitude
+and azimuth from the system clock and the loaded city's lat/lon, no `chrono-tz` needed after all
+(that was only ever needed for timezone *display* features, not the sun-position physics itself,
+which only needs UTC). Replaces the fixed sun direction Phases 0-2 used. Both the ambient lighting
+floor and the sky brightness now scale with a smoothed day/night amount (`renderer::day_amount`)
+derived from real sun altitude, rather than the same fixed exposure regardless of when the sun
+actually is — directly fixes user-reported "feels like walking at night" once the real local time
+is actually daytime.
+
+`src/roadgraph.rs`: port of `roadgraph.js::buildRoadGraph`, junction identity from shared OSM node
+ids (not geometric coincidence, so bridges/tunnels correctly don't connect), one-way handling,
+alternating signal-approach groups by bearing. Scoped down from upstream: no `positionOnEdge`
+(nothing routes along edges yet, no moving vehicles this phase — `src/agents.js` still unread) and
+junction arms dedup by target node only, not by street name (nothing renders labels yet either).
+
+`src/signals.rs`: `traffic-signals.js`'s exact timing ported verbatim — 32s cycle, 12s green / 3s
+amber / 1s all-red, per-junction offset so a whole city doesn't blink in unison.
+
+Rendering: `Camera::project_point` (new — inverse of `ray_dir`, for placing a sprite at a real 3D
+position instead of raycasting outward) plus an occlusion-tested point-sprite pass draws one light
+per signal approach, coloured by that approach's real live phase, and one street lamp per drivable
+road segment (`osm::place_lamps` — not real OSM furniture, spaced from real street geometry, since
+the demo query doesn't fetch street-furniture nodes), warmer once it's actually dark per the same
+day/night amount.
+
+Ground surfaces also stopped being a single flat placeholder tone: `renderer::ground_color` now
+finds the nearest real road within its OSM-tag-derived width (`osm::road_width`, the same `ROAD_W`
+table `osm.js` uses) and colours asphalt vs. sidewalk/footway vs. off-street ground distinctly.
+
+Verified against the live service, not just compiled: a real fetch produced 2104 roads, 231 signal
+nodes, 230 resolved signal junctions (nearly 1:1 — the node-id matching works), and 1435 lamps for
+the demo bbox; a captured frame showed real red and green signal colours simultaneously (one
+direction green, the cross street red), confirming the timing and per-approach grouping are both
+actually correct, not just present. Render cost with the added road-cull and light passes measured
+at 5.8-7.5ms/frame in the same dense area, still well inside the 33ms budget.
 
 ### Phase 4 — Live data layers (not started)
 ADS-B, USGS earthquakes, DeFlock, Radio Browser — background-fetched (see open question below on
@@ -198,26 +231,32 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
 ## Open questions / next steps
 
 - [x] Overpass query scope for v1 — hardcoded demo city bbox, done; city-picker still later
+- [x] Traffic-signal phase math and directed graph — done, see Phase 3
+- [x] Real day/night — done without `chrono-tz`, see Phase 3
 - [ ] Async network strategy: Phase 2 blocks at startup only (before the render loop begins), which
       sidesteps rather than answers the original concern — a real city-picker (switching bbox at
       runtime) will need actual background fetch + cache, not a bigger blocking call
-- [ ] Traffic-signal phase math and directed graph: port vs. rewrite decision once the source is
-      read in full (mirrors terminal-orbit's util.c "port vs rewrite" table) — `overpass.js` already
-      fetches the highway ways and signal nodes needed for this, just not consumed yet
 - [ ] Real footprint polygons (and multipolygon/relation buildings) instead of bounding boxes —
       `osm::load_demo_city`'s doc comment has the reasoning for deferring this
-- [ ] Real street polygons for the ground (currently a flat placeholder color in OSM mode, unlike
-      procedural mode's street/sidewalk pattern)
-- [ ] `chrono-tz` for real day/night (Phase 3) — not needed yet, sun direction is still fixed
+- [ ] Real street *polygons* (actual road surface shape) rather than a distance-to-centreline-plus-
+      width approximation — good enough for now, but doesn't handle real intersections' actual paved
+      area or curves precisely
+- [ ] Moving vehicles/pedestrians along the road graph — `src/agents.js` still unread; the graph
+      itself (Phase 3) is ready to route them once that's picked up
 - [ ] `drawille` isn't a dependency yet either — v1 is ASCII-ramp-only per scope; add it when
       street/edge wireframe overlays are actually needed
+- [ ] Visual polish, building-shape fidelity, and movement/camera feel — user explicitly deferred
+      this pass until "more is in place" (2026-09-17); revisit after Phase 3/4
 
 ## Status
 
-Phase 2 implemented and verified against the live Overpass API (2026-09-17): real building
-geometry for the demo-city bbox renders, walks, and collides correctly, with graceful fallback to
-the Phase 0/1 procedural world if the fetch fails. Three real bugs (frame-budget risk, a resilience
-gap against a genuinely dead mirror, and a collision gap) were caught by actually running it against
-live data rather than by reading the code, consistent with how Phase 0/1's bugs were found too. Came
-up in conversation with Claude, 2026-09-17, after research confirming nobody has actually built the
-OSM-plus-live-data combination in a terminal.
+Phase 3 implemented and verified against the live Overpass API (2026-09-17): real road graph,
+real signal timing and colours, real sun position driving day/night, real street/sidewalk ground
+colouring, and procedurally-placed street lamps, all confirmed working against a live fetch (2104
+roads, 231 signal nodes, 230 resolved junctions, 1435 lamps) rather than just compiled. Phase 2
+(2026-09-17, same day) established real building geometry with graceful procedural fallback; three
+real bugs there (frame-budget risk, a resilience gap against a genuinely dead mirror, a collision
+gap) were caught by actually running it against live data, same discipline Phase 3's verification
+followed. User explicitly deferred a visual-polish/building-fidelity/camera-feel pass until more of
+the platform is in place. Came up in conversation with Claude, 2026-09-17, after research confirming
+nobody has actually built the OSM-plus-live-data combination in a terminal.

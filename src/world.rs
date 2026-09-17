@@ -19,8 +19,43 @@ pub struct Building {
     pub color: (u8, u8, u8),
 }
 
+/// A real OSM way tagged `highway=*`, ground-projected. Used both to paint
+/// road/sidewalk surfaces (see `renderer::ground_color`) and to build the
+/// `roadgraph::RoadGraph` for signal junctions.
+pub struct Road {
+    pub pts: Vec<(f64, f64)>,
+    pub node_ids: Vec<Option<u64>>,
+    pub width: f64,
+    /// False for footway/path/pedestrian/cycleway/steps/etc — used both to
+    /// keep these out of the vehicle road graph and to pick a sidewalk-like
+    /// ground colour instead of asphalt.
+    pub drivable: bool,
+    pub oneway: i8,
+}
+
+/// A street lamp, placed along a road's edge. Not from OSM data (the demo
+/// query doesn't fetch street furniture) — spaced procedurally along real
+/// road geometry instead, see `osm::place_lamps`.
+pub struct StreetLamp {
+    pub x: f64,
+    pub z: f64,
+}
+
+/// Same reference location as `osm::DEMO_BBOX`'s centre, duplicated here
+/// rather than imported to avoid `world` depending on `osm` (which already
+/// depends on `world` for `Building`/`PLAYER_RADIUS`). Used for the
+/// procedural world's sun position — it isn't a real place, but "somewhere"
+/// is needed for the sun math and there's no reason to invent a second one.
+const FALLBACK_LAT: f64 = 40.746;
+const FALLBACK_LON: f64 = -73.9825;
+
 pub struct World {
     pub buildings: Vec<Building>,
+    pub roads: Vec<Road>,
+    pub lamps: Vec<StreetLamp>,
+    pub road_graph: crate::roadgraph::RoadGraph,
+    pub lat0: f64,
+    pub lon0: f64,
     pub block_size: f64,
     pub street_width: f64,
     /// True for the infinite hashed placeholder city; false for a fixed real
@@ -61,6 +96,11 @@ impl World {
     pub fn new(seed: u64) -> Self {
         let mut world = World {
             buildings: Vec::new(),
+            roads: Vec::new(),
+            lamps: Vec::new(),
+            road_graph: crate::roadgraph::RoadGraph { nodes: Vec::new(), signal_junctions: Vec::new() },
+            lat0: FALLBACK_LAT,
+            lon0: FALLBACK_LON,
             block_size: 20.0,
             street_width: 6.0,
             procedural: true,
@@ -72,17 +112,49 @@ impl World {
     }
 
     /// A fixed, finite world loaded from real data (currently: an OSM extract
-    /// collapsed to building bounding boxes — see `osm::load_demo_city`).
-    /// No hashing, no regeneration: `buildings` is exactly what was fetched.
-    pub fn from_osm(buildings: Vec<Building>) -> Self {
+    /// collapsed to building bounding boxes, real street geometry, and a
+    /// signal-junction graph — see `osm::load_demo_city`). No hashing, no
+    /// regeneration: everything is exactly what was fetched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_osm(
+        buildings: Vec<Building>,
+        roads: Vec<Road>,
+        lamps: Vec<StreetLamp>,
+        road_graph: crate::roadgraph::RoadGraph,
+        lat0: f64,
+        lon0: f64,
+    ) -> Self {
         World {
             buildings,
+            roads,
+            lamps,
+            road_graph,
+            lat0,
+            lon0,
             block_size: 20.0,
             street_width: 6.0,
             procedural: false,
             seed: 0,
             centered_on: (0, 0),
         }
+    }
+
+    /// Every road whose bounding box could plausibly be within `radius` of
+    /// `pos` — same broad-phase cull reasoning as `buildings_within`.
+    pub fn roads_within(&self, pos: Vec3, radius: f64) -> Vec<&Road> {
+        let r2 = radius * radius;
+        self.roads
+            .iter()
+            .filter(|r| {
+                r.pts.iter().any(|&(x, z)| {
+                    let dx = x - pos.x;
+                    let dz = z - pos.z;
+                    dx * dx + dz * dz <= r2 * 4.0 // generous: a long segment's
+                                                    // nearest point may be far
+                                                    // from any single vertex
+                })
+            })
+            .collect()
     }
 
     /// True if (x, z) falls within `radius` of any building's footprint. The

@@ -1,12 +1,15 @@
 mod app;
+mod astro;
 mod camera;
 mod math;
 mod osm;
 mod renderer;
+mod roadgraph;
+mod signals;
 mod world;
 
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, Event};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
@@ -54,9 +57,13 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
         }
 
         let render_start = Instant::now();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
         terminal.draw(|f| {
             let area = f.area();
-            renderer::render_scene(f, area, &app.camera, &app.world);
+            renderer::render_scene(f, area, &app.camera, &app.world, now_secs);
             let status = format!(
                 " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, Q quit ",
                 app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch,

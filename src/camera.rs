@@ -57,4 +57,23 @@ impl Camera {
             + self.up * (ndc_y / self.fov_scale))
             .normalize()
     }
+
+    /// Inverse of `ray_dir`: project a world point to normalized device
+    /// coordinates, for placing a sprite (a traffic light, a street lamp) at
+    /// its real 3D position rather than raycasting outward. `None` if the
+    /// point is behind the camera or outside the FOV. Same shape as
+    /// terminal-orbit's `Camera::project_dp`.
+    pub fn project_point(&self, world_pos: Vec3) -> Option<(f64, f64)> {
+        let dp = world_pos - self.pos;
+        let z = dp.dot(self.view);
+        if z <= 0.05 {
+            return None;
+        }
+        let x_ndc = dp.dot(self.right) / z * self.fov_scale / self.aspect;
+        let y_ndc = dp.dot(self.up) / z * self.fov_scale;
+        if !(-1.0..=1.0).contains(&x_ndc) || !(-1.0..=1.0).contains(&y_ndc) {
+            return None;
+        }
+        Some((x_ndc, y_ndc))
+    }
 }

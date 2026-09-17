@@ -5,7 +5,8 @@ use log::{debug, warn};
 use serde::Deserialize;
 
 use crate::math::Vec3;
-use crate::world::Building;
+use crate::roadgraph::{self, RoadGraph};
+use crate::world::{Building, Road, StreetLamp};
 
 /// Same fallback list `overpass.js` ships (see CLAUDE.md "Key source files"),
 /// minus its localStorage-backed health tracking — a one-shot startup fetch
@@ -47,9 +48,19 @@ struct OverpassElement {
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
+    id: u64,
+    #[serde(default)]
     tags: HashMap<String, String>,
     #[serde(default)]
     geometry: Vec<LatLon>,
+    /// OSM node ids along a way, parallel to `geometry` — the road graph's
+    /// junction identity depends on these (see `roadgraph`'s module doc).
+    #[serde(default)]
+    nodes: Vec<u64>,
+    /// Present on standalone nodes (e.g. a `traffic_signals` node), absent on
+    /// ways (which carry `geometry` instead).
+    lat: Option<f64>,
+    lon: Option<f64>,
 }
 
 /// Same query shape as `overpass.js::buildQuery(bbox, 'core', ...)`: buildings,
@@ -261,7 +272,68 @@ fn material_color(tags: &HashMap<String, String>) -> (u8, u8, u8) {
     STONE
 }
 
-/// Fetch the demo city and turn it into renderable building boxes.
+/// Road width in metres by highway class — same `ROAD_W` table `osm.js` uses.
+fn road_width(class: &str) -> f64 {
+    match class {
+        "motorway" => 20.0,
+        "trunk" => 18.0,
+        "primary" => 16.0,
+        "secondary" => 13.0,
+        "tertiary" => 11.0,
+        "residential" | "unclassified" => 9.0,
+        "living_street" => 8.0,
+        "service" => 5.0,
+        "pedestrian" => 6.0,
+        "footway" | "path" | "cycleway" | "steps" => 3.0,
+        "track" => 4.0,
+        _ => 6.0,
+    }
+}
+
+/// Place a street lamp at the midpoint of each drivable road segment, offset
+/// to one side of the carriageway. Not from OSM data (the demo query doesn't
+/// fetch street furniture nodes) — spaced from real street geometry instead.
+/// One lamp per fetched way segment, which for real OSM ways (usually broken
+/// at intersections) lands roughly one per block face rather than an even
+/// real-world spacing; good enough for "there are lights on the street," not
+/// a claim of surveyed lamp positions.
+fn place_lamps(roads: &[Road]) -> Vec<StreetLamp> {
+    let mut lamps = Vec::new();
+    for road in roads {
+        if !road.drivable {
+            continue;
+        }
+        for w in road.pts.windows(2) {
+            let (ax, az) = w[0];
+            let (bx, bz) = w[1];
+            let dx = bx - ax;
+            let dz = bz - az;
+            let len = (dx * dx + dz * dz).sqrt();
+            if len < 5.0 {
+                continue;
+            }
+            let (ux, uz) = (dx / len, dz / len);
+            let (right_x, right_z) = (-uz, ux); // perpendicular, one side only
+            let offset = road.width * 0.5 + 1.5;
+            let mx = (ax + bx) * 0.5 + right_x * offset;
+            let mz = (az + bz) * 0.5 + right_z * offset;
+            lamps.push(StreetLamp { x: mx, z: mz });
+        }
+    }
+    lamps
+}
+
+pub struct DemoCity {
+    pub buildings: Vec<Building>,
+    pub roads: Vec<Road>,
+    pub lamps: Vec<StreetLamp>,
+    pub road_graph: RoadGraph,
+    pub lat0: f64,
+    pub lon0: f64,
+}
+
+/// Fetch the demo city and turn it into renderable geometry: building boxes,
+/// road/sidewalk surfaces, street lamps, and a signal-junction graph.
 ///
 /// Each building's real footprint polygon is collapsed to its axis-aligned
 /// bounding box — real position, real height, real material, but a box
@@ -270,13 +342,50 @@ fn material_color(tags: &HashMap<String, String>) -> (u8, u8, u8) {
 /// not a port of upstream's actual per-cell rasterization — `OsmWorld`'s
 /// rasterization loop in `osm.js` (~700 lines, not yet read in full) is the
 /// real thing to port when true footprint shapes are worth the render cost.
-pub fn load_demo_city() -> Result<Vec<Building>, String> {
+pub fn load_demo_city() -> Result<DemoCity, String> {
     let elements = fetch_elements(DEMO_BBOX)?;
     let projection = Projection::for_bbox(DEMO_BBOX);
 
     let mut buildings = Vec::new();
     let mut skipped_relations = 0;
+    let mut roads = Vec::new();
+    let mut signal_node_ids = Vec::new();
+    let mut signal_points = Vec::new();
+
     for el in &elements {
+        if el.kind == "node" && el.tags.get("highway").map(|s| s.as_str()) == Some("traffic_signals") {
+            if let (Some(lat), Some(lon)) = (el.lat, el.lon) {
+                signal_node_ids.push(el.id);
+                signal_points.push(projection.project(lat, lon));
+            }
+            continue;
+        }
+
+        if el.kind == "way" && el.tags.contains_key("highway") {
+            if el.geometry.len() < 2 {
+                continue;
+            }
+            let class = el.tags.get("highway").map(|s| s.as_str()).unwrap_or("");
+            let pts: Vec<(f64, f64)> = el
+                .geometry
+                .iter()
+                .map(|p| projection.project(p.lat, p.lon))
+                .collect();
+            let node_ids: Vec<Option<u64>> = if el.nodes.len() == pts.len() {
+                el.nodes.iter().map(|&id| Some(id)).collect()
+            } else {
+                vec![None; pts.len()]
+            };
+            roads.push(Road {
+                pts,
+                node_ids,
+                width: road_width(class),
+                drivable: roadgraph::is_drivable(class, &el.tags),
+                oneway: roadgraph::one_way(&el.tags),
+            });
+            continue;
+        }
+
         if !el.tags.contains_key("building") {
             continue;
         }
@@ -314,13 +423,30 @@ pub fn load_demo_city() -> Result<Vec<Building>, String> {
         });
     }
 
+    let road_graph = roadgraph::build(&roads, &signal_node_ids, &signal_points);
+    let lamps = place_lamps(&roads);
+
     debug!(
-        "osm: {} elements -> {} buildings ({} relations skipped)",
+        "osm: {} elements -> {} buildings ({} relations skipped), {} roads, {} signal nodes, \
+         {} signal junctions, {} lamps",
         elements.len(),
         buildings.len(),
-        skipped_relations
+        skipped_relations,
+        roads.len(),
+        signal_node_ids.len(),
+        road_graph.signal_junctions.len(),
+        lamps.len(),
     );
-    Ok(buildings)
+
+    let [s, w, n, e] = DEMO_BBOX;
+    Ok(DemoCity {
+        buildings,
+        roads,
+        lamps,
+        road_graph,
+        lat0: (s + n) / 2.0,
+        lon0: (w + e) / 2.0,
+    })
 }
 
 /// Find an unobstructed spawn point near the projection origin (the bbox
