@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 use ratatui::Frame;
 
 use crate::astro;
@@ -60,17 +62,41 @@ fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], roads: &[&Road], world
     best
 }
 
-/// Shortest distance from (px, pz) to the segment (ax, az)-(bx, bz).
-fn dist_point_to_segment(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+/// Point on the segment (ax, az)-(bx, bz) closest to (px, pz).
+fn closest_point_on_segment(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> (f64, f64) {
     let dx = bx - ax;
     let dz = bz - az;
     let len2 = dx * dx + dz * dz;
     if len2 < 1e-9 {
-        return ((px - ax).powi(2) + (pz - az).powi(2)).sqrt();
+        return (ax, az);
     }
     let t = (((px - ax) * dx + (pz - az) * dz) / len2).clamp(0.0, 1.0);
-    let (cx, cz) = (ax + dx * t, az + dz * t);
+    (ax + dx * t, az + dz * t)
+}
+
+/// Shortest distance from (px, pz) to the segment (ax, az)-(bx, bz).
+fn dist_point_to_segment(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    let (cx, cz) = closest_point_on_segment(px, pz, ax, az, bx, bz);
     ((px - cx).powi(2) + (pz - cz).powi(2)).sqrt()
+}
+
+/// The point along `road`'s whole polyline nearest to (px, pz) — used to
+/// anchor a street label where the camera actually is, not at the way's
+/// geometric midpoint, which can be well past label range for a long way even
+/// when the camera is right next to one end of it (a real bug: this is
+/// exactly what silently suppressed every street label during Phase 3.5
+/// testing, 2026-09-17 — `roads_within`'s cull is deliberately generous, so a
+/// road could be a candidate while its midpoint was still 100+m away).
+fn nearest_point_on_road(road: &Road, px: f64, pz: f64) -> (f64, f64) {
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for seg in road.pts.windows(2) {
+        let p = closest_point_on_segment(px, pz, seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+        let d2 = (px - p.0).powi(2) + (pz - p.1).powi(2);
+        if best.map(|(bd, _)| d2 < bd).unwrap_or(true) {
+            best = Some((d2, p));
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or(road.pts[0])
 }
 
 fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
@@ -156,7 +182,14 @@ fn day_amount(sun_altitude_y: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &World, now_secs: f64) {
+pub fn render_scene(
+    frame: &mut Frame,
+    area: Rect,
+    camera: &Camera,
+    world: &World,
+    now_secs: f64,
+    show_labels: bool,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -268,6 +301,95 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
         }
         draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, lamp_color, '*');
     }
+
+    // Street/building name labels — off by default (`N` toggles), and capped
+    // to a much shorter distance than MAX_DIST: legible text needs to be much
+    // closer than a lit silhouette does. Real OSM data almost always names
+    // streets but rarely names ordinary buildings, so building labels are
+    // naturally sparse; street ways are frequently split into many short
+    // segments between cross streets, so the same name is deduped per frame
+    // rather than repeated at every segment.
+    if show_labels {
+        const LABEL_MAX_DIST: f64 = 50.0;
+        const LABEL_COLOR: (u8, u8, u8) = (230, 230, 200);
+
+        let mut seen_street_names: HashSet<&str> = HashSet::new();
+        for road in &road_candidates {
+            let Some(name) = &road.name else { continue };
+            if seen_street_names.contains(name.as_str()) {
+                continue;
+            }
+            let nearest = nearest_point_on_road(road, camera.pos.x, camera.pos.z);
+            let pos = Vec3::new(nearest.0, 1.0, nearest.1);
+            if (pos - camera.pos).mag() > LABEL_MAX_DIST {
+                continue;
+            }
+            // Only claim the name once we're actually attempting to draw it
+            // near the camera — claiming it on a first, out-of-range sighting
+            // would silently block a real, in-range chance later.
+            seen_street_names.insert(name.as_str());
+            draw_label(buf, area, &cam_local, camera.pos, pos, &candidates, name, LABEL_COLOR);
+        }
+
+        for b in &candidates {
+            let Some(name) = &b.name else { continue };
+            let cx = (b.min.x + b.max.x) * 0.5;
+            let cz = (b.min.z + b.max.z) * 0.5;
+            let pos = Vec3::new(cx, 2.5, cz);
+            if (pos - camera.pos).mag() > LABEL_MAX_DIST {
+                continue;
+            }
+            draw_label(buf, area, &cam_local, camera.pos, pos, &candidates, name, LABEL_COLOR);
+        }
+    }
+}
+
+/// Place `text` centred on `world_pos`'s projected screen position, subject
+/// to the same in-front/in-FOV/not-occluded rules as `draw_point`. Used for
+/// street and building name labels.
+#[allow(clippy::too_many_arguments)]
+fn draw_label(
+    buf: &mut Buffer,
+    area: Rect,
+    cam: &Camera,
+    origin: Vec3,
+    world_pos: Vec3,
+    buildings: &[&Building],
+    text: &str,
+    color: (u8, u8, u8),
+) {
+    let Some((ndc_x, ndc_y)) = cam.project_point(world_pos) else {
+        return;
+    };
+    let dist = (world_pos - origin).mag();
+    let dir = (world_pos - origin) / dist;
+    for b in buildings {
+        if let Some(t) = ray_aabb(origin, dir, b.min, b.max) {
+            if t < dist - 0.5 {
+                return;
+            }
+        }
+    }
+
+    let w = area.width as f64;
+    let h = area.height as f64;
+    let cx = ((ndc_x + 1.0) * 0.5 * w) as i64;
+    let cy = ((1.0 - (ndc_y + 1.0) * 0.5) * h) as i64;
+    if cy < 0 || cy >= area.height as i64 {
+        return;
+    }
+    let start_x = (cx - text.chars().count() as i64 / 2).max(0);
+    if start_x >= area.width as i64 {
+        return;
+    }
+    let screen_x = area.x + start_x as u16;
+    let screen_y = area.y + cy as u16;
+    buf.set_string(
+        screen_x,
+        screen_y,
+        text,
+        Style::default().fg(Color::Rgb(color.0, color.1, color.2)),
+    );
 }
 
 /// Place a single-cell coloured sprite at `world_pos`'s projected screen

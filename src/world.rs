@@ -17,6 +17,9 @@ pub struct Building {
     pub min: Vec3,
     pub max: Vec3,
     pub color: (u8, u8, u8),
+    /// OSM `name` tag, when the building has one (most don't — only named
+    /// buildings like landmarks, businesses, some residential buildings).
+    pub name: Option<String>,
 }
 
 /// A real OSM way tagged `highway=*`, ground-projected. Used both to paint
@@ -31,6 +34,9 @@ pub struct Road {
     /// ground colour instead of asphalt.
     pub drivable: bool,
     pub oneway: i8,
+    /// OSM `name` tag — real streets in a surveyed area almost always have
+    /// one, unlike buildings.
+    pub name: Option<String>,
 }
 
 /// A street lamp, placed along a road's edge. Not from OSM data (the demo
@@ -236,6 +242,7 @@ impl World {
                     min: Vec3::new(cx - half, 0.0, cz - half),
                     max: Vec3::new(cx + half, height, cz + half),
                     color: (r, g, b),
+                    name: None,
                 });
             }
         }

@@ -81,9 +81,9 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
             .unwrap_or(0.0);
         terminal.draw(|f| {
             let area = f.area();
-            renderer::render_scene(f, area, &app.camera, &app.world, now_secs);
+            renderer::render_scene(f, area, &app.camera, &app.world, now_secs, app.show_labels);
             let status = format!(
-                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, Q quit ",
+                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, N labels, Q quit ",
                 app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch,
                 last_render_ms, app.world.buildings.len()
             );

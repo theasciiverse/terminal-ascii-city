@@ -382,6 +382,7 @@ pub fn load_demo_city() -> Result<DemoCity, String> {
                 width: road_width(class),
                 drivable: roadgraph::is_drivable(class, &el.tags),
                 oneway: roadgraph::one_way(&el.tags),
+                name: el.tags.get("name").cloned(),
             });
             continue;
         }
@@ -420,6 +421,7 @@ pub fn load_demo_city() -> Result<DemoCity, String> {
             min: Vec3::new(min_x, 0.0, min_z),
             max: Vec3::new(max_x, height, max_z),
             color,
+            name: el.tags.get("name").cloned(),
         });
     }
 

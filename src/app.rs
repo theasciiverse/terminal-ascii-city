@@ -26,6 +26,10 @@ pub struct App {
     pub camera: Camera,
     pub world: World,
     pub running: bool,
+    /// Street/building name labels, off by default to avoid cluttering the
+    /// view — toggled with `N`, same key `ascii-city-2`'s own controls table
+    /// uses for "Toggle street signs".
+    pub show_labels: bool,
 }
 
 impl App {
@@ -58,6 +62,7 @@ impl App {
             camera,
             world,
             running: true,
+            show_labels: false,
         }
     }
 
@@ -78,6 +83,10 @@ impl App {
             }
             KeyCode::Char('k') => {
                 self.camera.pitch = (self.camera.pitch - TURN_STEP).max(-PITCH_LIMIT)
+            }
+            KeyCode::Char('n') => {
+                self.show_labels = !self.show_labels;
+                debug!("labels toggled: {}", self.show_labels);
             }
             KeyCode::Char('q') | KeyCode::Esc => {
                 debug!("quit requested");
