@@ -276,7 +276,13 @@ pub fn render_scene(
                 jn.z + approach.dz * SIGNAL_REACH,
             );
             let phase = signals::signal_state(now_secs, approach.group, jn.offset);
-            draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, phase.color(), '@');
+            // Full block, not a ramp glyph — `trafficlights.js` draws its
+            // signal lamps with '█' specifically "so they read as solid
+            // lights in every render mode." '@' is also the top of our own
+            // luminance ramp (a sunlit wall can render as '@' too), so a
+            // colored signal light was easy to lose among ordinary bright
+            // surfaces (confirmed from a user screenshot, 2026-09-17).
+            draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, phase.color(), '█');
         }
     }
 
@@ -342,6 +348,122 @@ pub fn render_scene(
             draw_label(buf, area, &cam_local, camera.pos, pos, &candidates, name, LABEL_COLOR);
         }
     }
+
+    draw_minimap(buf, area, camera, world, now_secs);
+}
+
+/// A small north-up radar in the top-right corner — the raycast view alone
+/// gives no overhead sense of the street grid, which direction is actually
+/// north, or what's nearby (user request, 2026-09-17: "a small circular
+/// cutout map that shows your direction with an indication for north").
+/// Fixed-north rather than heading-up: simpler, and matches the plain map
+/// convention the request described. Reuses `buildings_within`/
+/// `roads_within` — cheap, since these are already computed for the main
+/// raycast pass's own culling, just at a much shorter radius.
+fn draw_minimap(buf: &mut Buffer, area: Rect, camera: &Camera, world: &World, now_secs: f64) {
+    const RADIUS_CELLS: f64 = 8.0;
+    const RADIUS_METERS: f64 = 70.0;
+    // Character cells are roughly twice as tall as wide (see CHAR_ASPECT) —
+    // scale rows differently from columns so the circle actually looks round
+    // on screen instead of a tall oval.
+    const ROW_ASPECT: f64 = 0.55;
+
+    let diameter_cols = (RADIUS_CELLS * 2.0) as i32 + 1;
+    let diameter_rows = (RADIUS_CELLS * 2.0 * ROW_ASPECT) as i32 + 1;
+    const MARGIN: i32 = 2;
+    let origin_col = area.width as i32 - diameter_cols - MARGIN;
+    let origin_row = MARGIN;
+    if origin_col < 0 || origin_row + diameter_rows >= area.height as i32 {
+        return; // terminal too small for the overlay
+    }
+    let center_col = origin_col + diameter_cols / 2;
+    let center_row = origin_row + diameter_rows / 2;
+
+    let put = |buf: &mut Buffer, col: i32, row: i32, ch: char, fg: (u8, u8, u8)| {
+        if col < 0 || row < 0 {
+            return;
+        }
+        let (col, row) = (col as u16, row as u16);
+        if col >= area.width || row >= area.height {
+            return;
+        }
+        if let Some(cell) = buf.cell_mut(Position { x: area.x + col, y: area.y + row }) {
+            cell.set_char(ch);
+            cell.set_fg(Color::Rgb(fg.0, fg.1, fg.2));
+            cell.set_bg(Color::Rgb(10, 10, 16));
+        }
+    };
+    let in_circle = |col: i32, row: i32| -> bool {
+        let dx = (col - center_col) as f64;
+        let dy = (row - center_row) as f64 / ROW_ASPECT;
+        (dx * dx + dy * dy).sqrt() <= RADIUS_CELLS
+    };
+    // World (x east, z north) -> minimap cell. North is "up" (smaller row).
+    let world_to_cell = |wx: f64, wz: f64| -> (i32, i32) {
+        let dx = wx - camera.pos.x;
+        let dz = wz - camera.pos.z;
+        let col = center_col + (dx / RADIUS_METERS * RADIUS_CELLS).round() as i32;
+        let row = center_row - (dz / RADIUS_METERS * RADIUS_CELLS * ROW_ASPECT).round() as i32;
+        (col, row)
+    };
+
+    // Background: a dim dotted fill inside the circle so it reads as a
+    // distinct cutout against the 3D scene behind it, not a stray overlay.
+    for row in origin_row..origin_row + diameter_rows {
+        for col in origin_col..origin_col + diameter_cols {
+            if in_circle(col, row) {
+                put(buf, col, row, '.', (40, 42, 46));
+            }
+        }
+    }
+
+    for road in world.roads_within(camera.pos, RADIUS_METERS) {
+        let color = if road.drivable { (95, 95, 100) } else { (75, 72, 62) };
+        for &(x, z) in &road.pts {
+            let (col, row) = world_to_cell(x, z);
+            if in_circle(col, row) {
+                put(buf, col, row, '.', color);
+            }
+        }
+    }
+
+    for b in world.buildings_within(camera.pos, RADIUS_METERS) {
+        let (col, row) = world_to_cell((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
+        if in_circle(col, row) {
+            put(buf, col, row, '#', (120, 115, 105));
+        }
+    }
+
+    for jn in &world.road_graph.signal_junctions {
+        let (col, row) = world_to_cell(jn.x, jn.z);
+        if in_circle(col, row) {
+            if let Some(a) = jn.approaches.first() {
+                let phase = signals::signal_state(now_secs, a.group, jn.offset);
+                put(buf, col, row, '+', phase.color());
+            }
+        }
+    }
+
+    put(buf, center_col, origin_row, 'N', (230, 230, 200));
+
+    // Player: a fixed centre marker, plus an 8-way arrow one cell toward the
+    // real heading — fixed-north means the map doesn't rotate, so facing has
+    // to be shown as a direction indicator instead.
+    put(buf, center_col, center_row, 'o', (255, 255, 255));
+    const ARROWS: [char; 8] = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+    const OFFSETS: [(i32, i32); 8] =
+        [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+    // Forward direction is (cos(yaw), sin(yaw)) in (x east, z north); on
+    // screen that's (d_col, d_row) = (cos(yaw), -sin(yaw)) since north is up.
+    // atan2(d_row, d_col) then equals -yaw exactly. `idx` picks both the
+    // glyph and its offset from the same bucket so they can't disagree at
+    // exact cardinal headings (a plain per-axis signum() did, at yaw=0 —
+    // signum(-0.0) is -1.0, not 0, which shifted the arrow diagonally even
+    // though the glyph correctly showed pure east).
+    let screen_angle = (-camera.yaw).to_degrees().rem_euclid(360.0);
+    let idx = (screen_angle / 45.0).round() as usize % 8;
+    let (ax, ay) = OFFSETS[idx];
+    put(buf, center_col + ax, center_row + ay, ARROWS[idx], (255, 220, 120));
 }
 
 /// Place `text` centred on `world_pos`'s projected screen position, subject
