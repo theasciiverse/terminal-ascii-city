@@ -1,0 +1,86 @@
+mod app;
+mod camera;
+mod math;
+mod renderer;
+mod world;
+
+use std::io;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::ExecutableCommand;
+use log::debug;
+use ratatui::backend::CrosstermBackend;
+use ratatui::widgets::Paragraph;
+use ratatui::Terminal;
+
+use app::App;
+
+const FRAME_TIME: Duration = Duration::from_millis(33); // ~30fps
+const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
+
+fn main() -> io::Result<()> {
+    env_logger::init();
+    debug!("terminal-ascii-city starting");
+
+    enable_raw_mode()?;
+    io::stdout().execute(EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+
+    let result = run(&mut terminal);
+
+    disable_raw_mode()?;
+    io::stdout().execute(LeaveAlternateScreen)?;
+    debug!("terminal-ascii-city exiting");
+    result
+}
+
+fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+    let mut app = App::new(1);
+    let mut last_snapshot = Instant::now();
+
+    while app.running {
+        let frame_start = Instant::now();
+
+        while event::poll(Duration::ZERO)? {
+            if let Event::Key(key) = event::read()? {
+                app.on_key(key);
+            }
+        }
+
+        terminal.draw(|f| {
+            let area = f.area();
+            renderer::render_scene(f, area, &app.camera, &app.world);
+            let status = format!(
+                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} — WASD move, J/L turn, I/K look, Q quit ",
+                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch
+            );
+            if area.height > 0 {
+                let bar_area = ratatui::layout::Rect {
+                    x: area.x,
+                    y: area.y + area.height.saturating_sub(1),
+                    width: area.width,
+                    height: 1.min(area.height),
+                };
+                f.render_widget(Paragraph::new(status), bar_area);
+            }
+        })?;
+
+        if last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
+            debug!(
+                "snapshot: pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2}",
+                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch
+            );
+            last_snapshot = Instant::now();
+        }
+
+        let elapsed = frame_start.elapsed();
+        if elapsed < FRAME_TIME {
+            std::thread::sleep(FRAME_TIME - elapsed);
+        }
+    }
+
+    Ok(())
+}

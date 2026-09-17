@@ -1,0 +1,14 @@
+[package]
+name = "terminal-ascii-city"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "terminal-ascii-city"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+log = "0.4"
+env_logger = "0.11"
