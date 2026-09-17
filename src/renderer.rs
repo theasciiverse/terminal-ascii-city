@@ -130,11 +130,21 @@ fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
     }
 }
 
-fn sky_color(dir: Vec3) -> (u8, u8, u8) {
-    // Simple elevation gradient: pale near the horizon, deeper overhead.
+/// Sky colour, day/night-blended, full elevation gradient. Deliberately *not*
+/// run through `shade()`'s luminance-ramp glyph selection — a sky pixel is
+/// drawn as a solid full block instead (see the call site), because a smooth
+/// gradient has no texture for a sparse density-ramp character to represent.
+/// At real midday (confirmed: this was written at 11:34am NYC time,
+/// 2026-09-17, with day_amt effectively 1.0) the old ramp-shaded sky still
+/// came out mostly dark, sparse dots — indistinguishable from night — which
+/// is what actually prompted "it feels like night," not a day/night calc bug.
+fn sky_color(dir: Vec3, day_amt: f64) -> (u8, u8, u8) {
     let t = (dir.y.max(0.0)).powf(0.6);
-    let horizon = (150.0, 170.0, 190.0);
-    let zenith = (30.0, 50.0, 90.0);
+    let lerp3 = |a: (f64, f64, f64), b: (f64, f64, f64), t: f64| {
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+    };
+    let horizon = lerp3((25.0, 28.0, 45.0), (185.0, 205.0, 225.0), day_amt);
+    let zenith = lerp3((4.0, 6.0, 16.0), (60.0, 120.0, 200.0), day_amt);
     let lerp = |a: f64, b: f64| a + (b - a) * t;
     (
         lerp(horizon.0, zenith.0) as u8,
@@ -241,10 +251,7 @@ pub fn render_scene(
                     let brightness = ambient + diffuse * diffuse_weight;
                     shade(hit.color, brightness, hit.dist)
                 }
-                None => {
-                    let sky = sky_color(dir);
-                    shade(sky, 0.35 + 0.65 * day_amt, 0.0)
-                }
+                None => (sky_color(dir, day_amt), '█'),
             };
 
             let screen_x = area.x + cx;
