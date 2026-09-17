@@ -16,6 +16,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScree
 use crossterm::ExecutableCommand;
 use log::debug;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Alignment;
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
@@ -42,6 +43,23 @@ fn main() -> io::Result<()> {
 }
 
 fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+    // App::new() blocks on the Overpass fetch — measured anywhere from ~5s
+    // (healthy mirror) to ~50s (falling through dead ones) before it returns.
+    // Without this, the terminal sits on a blank alternate screen that whole
+    // time with zero feedback, easy to mistake for a hang or a compile step
+    // (confirmed: a user asked exactly that, 2026-09-17). Draw something
+    // before making the blocking call, not after.
+    terminal.draw(|f| {
+        let area = f.area();
+        let msg = Paragraph::new(
+            "Loading city data from OpenStreetMap...\n\n\
+             (falls back to a procedural city if Overpass is unreachable — \
+             can take up to ~50s)",
+        )
+        .alignment(Alignment::Center);
+        f.render_widget(msg, area);
+    })?;
+
     let mut app = App::new(1);
     let mut last_snapshot = Instant::now();
 
