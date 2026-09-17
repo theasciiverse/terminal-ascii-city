@@ -131,6 +131,7 @@ Invalid input warns and falls back to the default rather than failing. See `osm:
 | N | Toggle street/building name labels (off by default) |
 | M | Toggle full-screen braille map overview (see `mapview.rs`) — movement keys still work while it's up |
 | [ / ] | In map view: zoom out/in (whole-city overview <-> a local radius around the camera) |
+| Left click | In map view: travel to the clicked location and drop into first-person view there |
 | Q / Esc | Quit |
 
 ## Implementation phases
@@ -280,6 +281,14 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
   whole-city scale a house is a dot or two, not a shape you can match to real life. Verified live:
   real street labels ("Park Avenue", "East 32nd Street") rendered at the correct position at a 31m
   zoom radius, and real colour variety confirmed in the output, not just that it compiled.
+- Corrected course after more MapSCII reference screenshots: real per-building material colours in
+  the map view turned into a distracting multicoloured blob (buildings now use one flat muted tone,
+  colour reserved for roads/water/parks/labels); added real OSM `place` nodes (world::PlaceName,
+  previously not fetched at all) shown at *every* zoom level, not just street names — a real place
+  name ("Häggvik") is what the user confirmed they could actually orientate by, not the pattern
+  alone; added mouse click-to-travel in the map view (click a spot, drop into first-person there).
+  True world-scale pan/zoom (matching MapSCII's own dynamic tile-fetching) is explicitly out of
+  scope — this project loads one city/bbox at startup and stays within it.
 
 ## Open questions / next steps
 
