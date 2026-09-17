@@ -116,6 +116,7 @@ combination (real OSM geometry + live data layers + true terminal rendering) is 
 | W/A/S/D | Move forward/back, strafe left/right |
 | J/L | Turn left/right (yaw) |
 | I/K | Look up/down (pitch) |
+| N | Toggle street/building name labels (off by default) |
 | Q / Esc | Quit |
 
 ## Implementation phases
