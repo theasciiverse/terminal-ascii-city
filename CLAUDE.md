@@ -50,6 +50,26 @@ iroh-over-`av-net` decision.
   instead of RGB, skip the texture sample. Confirmed cheap and proven twice independently by
   prior-art research (Inkapa's Go raycaster, KGBos/astra's Python one) before writing any of this.
 
+## Key source files (original JS, actually read — see terminal-orbit's own CLAUDE.md for precedent)
+
+Cloned to `/tmp/ascii-city-2-src` and read for the pieces Phase 2/3 actually need, not just the
+README. Numbers below are load-bearing constants and formulas confirmed from the source itself.
+
+| File | Role |
+|---|---|
+| `src/world/overpass.js` | Overpass client. Query text at `buildQuery()`: `nwr["building"]`, `way["highway"]`, `node["highway"="traffic_signals"]` for the core layer; water/parks and named POIs as separate best-effort layers. `MAX_BBOX_DEG2 = 0.0006` (~2km side) hard cap. `PRESETS` gives ready bboxes (Manhattan Midtown, Tokyo Shinjuku, London City, Paris Louvre, a "Demo City" offline fixture) — worth reusing directly for v1's hardcoded demo city. Endpoint list has real fallback/health-tracking logic (sticky-good via localStorage, cooldown on 429/503/504) — not needed verbatim (no CORS/browser quota pressure natively) but the endpoint list and bbox-too-large error message are worth keeping. |
+| `src/world/osm.js` | `makeProjection()`: equirectangular about the bbox centre, `M_PER_DEG_LAT = 110540`, `M_PER_DEG_LON = 111320 * cos(lat0)`. `heightOfCells()`: `height`/`building:height` tag wins, else `building:levels` (+ `roof:levels`) × `FLOOR_H` (1.35 cells/storey), else a 3-level default. `materialOf()`: regex over `building`/`material`/`building:colour` tags into a 6-way material enum (stone/glass/brick/concrete/metal/wood) — direct replacement for my current `world.rs::palette()` random-hash tones. `OsmWorld` class itself (the actual rasterization loop, ~700 lines) not yet read in full — that's the real Phase 2 work. |
+| `src/world/roadgraph.js` | `buildRoadGraph()` — directed graph keyed on OSM shared node ids (not geometric crossings, so bridges/tunnels correctly don't connect), one-way handling, junction/signal-junction extraction with alternating approach groups. Pure functions, no DOM — this is a near-direct Rust port, not a rewrite. |
+| `src/traffic-signals.js` | The actual signal timing formula: 32s cycle, 12s green / 3s amber / 1s all-red per direction, offset by junction id so the city doesn't blink in unison. Trivial and exact — port verbatim (`signalState()`). |
+| `src/astro.js` | Real solar position: `julianDay()`, `sunPos()` (apparent RA/dec, low-precision-almanac accuracy), `lst()` (local sidereal time), `altAz()` (equatorial → horizontal given lat/lon). This is what "real astronomically correct sun position" in this project's own scope actually means — port these four functions rather than reaching for a generic solar-position crate, to stay behaviourally identical to upstream. |
+| `src/planets.js` | Moon/naked-eye-planet positions (Schlyter low-precision orbital elements) — out of scope for this project's v1 (no sky-object rendering planned yet), noted for `terminal-vertex-city` or a later pass. |
+
+Not yet read: `src/world/streets.js`/`procedural.js` (the non-OSM procedural-city path, parallel to
+my placeholder generator), `src/agents.js` (pedestrian/vehicle AI), `src/render/raycaster.js` (their
+renderer — architecturally different from the terminal-orbit-derived one here, read for ideas only,
+not for porting). Read these before implementing whichever phase needs them, same discipline as
+above, not from memory of the README.
+
 ## Live data (all direct HTTP, no proxy needed)
 
 - **OSM streets/buildings**: Overpass API query by bounding box; consider depending on or at least
