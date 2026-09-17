@@ -371,9 +371,12 @@ fn draw_minimap(buf: &mut Buffer, area: Rect, camera: &Camera, world: &World, no
     let diameter_cols = (RADIUS_CELLS * 2.0) as i32 + 1;
     let diameter_rows = (RADIUS_CELLS * 2.0 * ROW_ASPECT) as i32 + 1;
     const MARGIN: i32 = 2;
+    // Bottom-right corner, per user request — sitting just above the status
+    // bar's own row rather than overlapping it.
+    const STATUS_BAR_ROWS: i32 = 1;
     let origin_col = area.width as i32 - diameter_cols - MARGIN;
-    let origin_row = MARGIN;
-    if origin_col < 0 || origin_row + diameter_rows >= area.height as i32 {
+    let origin_row = area.height as i32 - diameter_rows - MARGIN - STATUS_BAR_ROWS;
+    if origin_col < 0 || origin_row < 0 {
         return; // terminal too small for the overlay
     }
     let center_col = origin_col + diameter_cols / 2;
