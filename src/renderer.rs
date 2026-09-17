@@ -169,7 +169,10 @@ fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
             }
         }
         return match nearest {
-            Some((_, true)) => (42, 42, 45),   // asphalt carriageway
+            // Lightened from (42,42,45) — user feedback, 2026-09-17: roads
+            // read as basically solid black, especially once night ambient
+            // dims things further. Still visibly darker than the sidewalk.
+            Some((_, true)) => (78, 78, 85),   // asphalt carriageway
             Some((_, false)) => (95, 90, 78),  // sidewalk / footway pavement
             // Off-street: real park/forest/water colour when the point falls
             // inside a fetched green area (added in response to real user
@@ -189,7 +192,7 @@ fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
     let fz = (hit.z.rem_euclid(world.block_size) - world.block_size / 2.0).abs();
     let on_street = fx < half_street || fz < half_street;
     if on_street {
-        (35, 35, 38) // asphalt
+        (78, 78, 85) // asphalt — same lightened tone as the real-data path
     } else {
         (70, 68, 60) // sidewalk / open ground
     }
@@ -280,7 +283,11 @@ pub fn render_scene(
     // regardless of when the sun really is.
     let sun = astro::sun_direction_now(world.lat0, world.lon0);
     let day_amt = day_amount(sun.y);
-    let ambient = 0.20 + 0.35 * day_amt;
+    // Night floor raised from 0.20: confirmed real dusk (7pm in Stockholm in
+    // September, near sunset at that latitude) still needs to stay legible —
+    // "realistic" pitch darkness isn't the goal, a game needs to read even at
+    // night. User feedback, 2026-09-17: dusk looked "too dark."
+    let ambient = 0.30 + 0.25 * day_amt;
     let diffuse_weight = 0.15 + 0.30 * day_amt;
     let buf = frame.buffer_mut();
 
@@ -332,9 +339,21 @@ pub fn render_scene(
                 x: screen_x,
                 y: screen_y,
             }) {
+                // Background tinted toward the same colour as the glyph,
+                // rather than a fixed near-black — a sparse ramp glyph (e.g.
+                // '-' or ':') on a flat unrelated dark background reads as a
+                // dashed pattern on black rather than a dim filled surface,
+                // which is exactly what made dusk/night buildings look like
+                // thin red dashes instead of solid dim facades (user
+                // feedback, 2026-09-17, with a real screenshot at real dusk).
+                let bg = (
+                    (FOG_COLOR.0 as f64 * 0.65 + color.0 as f64 * 0.35) as u8,
+                    (FOG_COLOR.1 as f64 * 0.65 + color.1 as f64 * 0.35) as u8,
+                    (FOG_COLOR.2 as f64 * 0.65 + color.2 as f64 * 0.35) as u8,
+                );
                 cell.set_char(glyph);
                 cell.set_fg(Color::Rgb(color.0, color.1, color.2));
-                cell.set_bg(Color::Rgb(FOG_COLOR.0, FOG_COLOR.1, FOG_COLOR.2));
+                cell.set_bg(Color::Rgb(bg.0, bg.1, bg.2));
             }
         }
     }
