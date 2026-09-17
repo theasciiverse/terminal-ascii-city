@@ -139,6 +139,11 @@ struct OverpassElement {
 /// to real user feedback (2026-09-17) that a vegetation-free area rendered as
 /// one featureless pavement expanse. `out geom` inlines coordinates so
 /// there's no separate node lookup pass, same reasoning upstream documents.
+/// `place` nodes (suburb/town/village/neighbourhood names) were added after
+/// user feedback that a real place name printed on the map — a la MapSCII's
+/// "Häggvik" — is the actual thing that makes a map overview recognizable;
+/// a street/building pattern alone isn't, if you don't already know the
+/// area's shape from memory.
 fn build_query(bbox: Bbox, timeout_sec: u32) -> String {
     let [s, w, n, e] = bbox;
     format!(
@@ -151,6 +156,7 @@ fn build_query(bbox: Bbox, timeout_sec: u32) -> String {
          \u{20}\u{20}nwr[\"landuse\"~\"^(grass|forest|meadow|farmland|cemetery)$\"]({s},{w},{n},{e});\n\
          \u{20}\u{20}nwr[\"natural\"~\"^(wood|water)$\"]({s},{w},{n},{e});\n\
          \u{20}\u{20}node[\"natural\"=\"tree\"]({s},{w},{n},{e});\n\
+         \u{20}\u{20}node[\"place\"][\"name\"]({s},{w},{n},{e});\n\
          );\n\
          out geom;"
     )
@@ -396,6 +402,21 @@ fn green_kind_of(tags: &HashMap<String, String>) -> Option<crate::world::GreenKi
     None
 }
 
+/// Lower = more important, for a real OSM `place` tag value. Not used to
+/// filter yet (kept for when zoom-dependent thinning is worth adding) — see
+/// `world::PlaceName`.
+fn place_rank(place: &str) -> u8 {
+    match place {
+        "city" => 0,
+        "town" => 1,
+        "borough" | "suburb" => 2,
+        "village" => 3,
+        "neighbourhood" | "quarter" => 4,
+        "hamlet" | "isolated_dwelling" | "locality" => 5,
+        _ => 6,
+    }
+}
+
 /// Road width in metres by highway class — same `ROAD_W` table `osm.js` uses.
 fn road_width(class: &str) -> f64 {
     match class {
@@ -453,6 +474,7 @@ pub struct DemoCity {
     pub lamps: Vec<StreetLamp>,
     pub green_areas: Vec<crate::world::GreenArea>,
     pub trees: Vec<crate::world::Tree>,
+    pub places: Vec<crate::world::PlaceName>,
     pub road_graph: RoadGraph,
     pub lat0: f64,
     pub lon0: f64,
@@ -481,6 +503,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
     let mut signal_points = Vec::new();
     let mut green_areas = Vec::new();
     let mut trees = Vec::new();
+    let mut places = Vec::new();
 
     for el in &elements {
         if el.kind == "node" && el.tags.get("highway").map(|s| s.as_str()) == Some("traffic_signals") {
@@ -495,6 +518,19 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
             if let (Some(lat), Some(lon)) = (el.lat, el.lon) {
                 let (x, z) = projection.project(lat, lon);
                 trees.push(crate::world::Tree { x, z });
+            }
+            continue;
+        }
+
+        if let Some(place) = el.tags.get("place") {
+            if let (Some(name), Some(lat), Some(lon)) = (el.tags.get("name"), el.lat, el.lon) {
+                let (x, z) = projection.project(lat, lon);
+                places.push(crate::world::PlaceName {
+                    x,
+                    z,
+                    name: name.clone(),
+                    rank: place_rank(place),
+                });
             }
             continue;
         }
@@ -591,7 +627,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
 
     debug!(
         "osm: {} elements -> {} buildings ({} relations skipped), {} roads, {} signal nodes, \
-         {} signal junctions, {} lamps, {} green areas, {} trees",
+         {} signal junctions, {} lamps, {} green areas, {} trees, {} places",
         elements.len(),
         buildings.len(),
         skipped_relations,
@@ -601,6 +637,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
         lamps.len(),
         green_areas.len(),
         trees.len(),
+        places.len(),
     );
 
     let [s, w, n, e] = bbox;
@@ -610,6 +647,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
         lamps,
         green_areas,
         trees,
+        places,
         road_graph,
         lat0: (s + n) / 2.0,
         lon0: (w + e) / 2.0,

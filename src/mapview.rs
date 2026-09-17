@@ -61,34 +61,7 @@ pub fn render_map_view(
     let mut canvas = Canvas::new(w_dots, h_dots);
     let mut colors: HashMap<(u16, u16), (u8, u8, u8)> = HashMap::new();
 
-    // `zoom_m` (set/cleared with `[`/`]`, see App::on_key) is a local radius
-    // around the camera — the whole-extent overview alone turned out not to
-    // be "recognizable on a house orientation basis" (real user feedback,
-    // 2026-09-17): at whole-city scale, an individual house is a dot or two,
-    // not a shape you could match to real life. `None` keeps the original
-    // whole-extent behaviour. The procedural world has no finite extent
-    // either way, so it always uses a fixed local scale.
-    let (center_x, center_z, metres_per_dot) = if let Some(radius) = zoom_m {
-        let span = (radius * 2.0).max(20.0);
-        let mpd = (span / (w_dots as f64 * 0.92)).max(span / (h_dots as f64 * 0.92));
-        (camera.pos.x, camera.pos.z, mpd.max(0.05))
-    } else {
-        let extent = if world.procedural { None } else { world_extent(world) };
-        match extent {
-            Some((min_x, max_x, min_z, max_z)) => {
-                let cx = (min_x + max_x) * 0.5;
-                let cz = (min_z + max_z) * 0.5;
-                let span_x = (max_x - min_x).max(20.0);
-                let span_z = (max_z - min_z).max(20.0);
-                // Braille dots are square (2 wide x 4 tall dots inside a cell
-                // that's ~1 wide x 2 tall) so one scale serves both axes,
-                // taking whichever axis needs more zoom-out to fit its span.
-                let mpd = (span_x / (w_dots as f64 * 0.92)).max(span_z / (h_dots as f64 * 0.92));
-                (cx, cz, mpd.max(0.05))
-            }
-            None => (camera.pos.x, camera.pos.z, 0.7),
-        }
-    };
+    let (center_x, center_z, metres_per_dot) = compute_view(camera, world, zoom_m, w_dots, h_dots);
 
     let to_dot = |wx: f64, wz: f64| -> (i64, i64) {
         let dx = (wx - center_x) / metres_per_dot;
@@ -135,19 +108,21 @@ pub fn render_map_view(
     }
 
     // Buildings as real footprint-bbox outlines, not single dots — matches
-    // the same box simplification used everywhere else in this project.
-    // Coloured by each building's own real material colour (already computed
-    // in osm.rs — was flattened to one grey tone here, unlike the actual
-    // per-building variety the first-person view already has) rather than a
-    // flat tone, matching MapSCII's own per-building outline colour variety.
+    // the same box simplification used everywhere else in this project. One
+    // flat muted tone, not each building's real material colour: several
+    // real MapSCII screenshots the user shared all use a single uniform
+    // building tone even at close zoom — per-building colour variety turned
+    // the whole-city view into a distracting multicoloured blob, and the
+    // corrected direction (confirmed against the references) is that colour
+    // is reserved for roads/water/parks/labels, not building fill.
+    const BUILDING_COLOR: (u8, u8, u8) = (200, 180, 130);
     for b in &world.buildings {
         let (x0, y0) = to_dot(b.min.x, b.min.z);
         let (x1, y1) = to_dot(b.max.x, b.max.z);
-        let color = b.color;
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y0, x1, y0, color);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y0, x1, y1, color);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y1, x0, y1, color);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y1, x0, y0, color);
+        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y0, x1, y0, BUILDING_COLOR);
+        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y0, x1, y1, BUILDING_COLOR);
+        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y1, x0, y1, BUILDING_COLOR);
+        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y1, x0, y0, BUILDING_COLOR);
     }
 
     // Signal junctions, coloured by their real live phase.
@@ -225,9 +200,75 @@ pub fn render_map_view(
         }
     }
 
+    // Place names (suburb/town/village/neighbourhood) — shown at *every* zoom
+    // level, unlike street names above. User feedback with a real MapSCII
+    // screenshot: a place name printed on the map ("Häggvik") is the actual
+    // thing that makes an overview recognizable ("this I can orientate by"),
+    // not the street pattern alone — a real place is worth the clutter risk
+    // that street names don't justify at whole-city scale.
+    let place_color = Style::default().fg(Color::Rgb(230, 120, 110));
+    for p in &world.places {
+        let Some((cell_x, cell_y)) = on_screen_cell(to_dot(p.x, p.z), w_dots, h_dots) else {
+            continue;
+        };
+        let start_x = cell_x.saturating_sub((p.name.chars().count() / 2) as u16);
+        if start_x < area.width && cell_y < area.height {
+            buf.set_string(area.x + start_x, area.y + cell_y, &p.name, place_color);
+        }
+    }
+
     if let Some(cell) = buf.cell_mut(Position { x: area.x + area.width / 2, y: area.y }) {
         cell.set_char('N');
         cell.set_fg(Color::Rgb(230, 230, 200));
+    }
+}
+
+/// The world (x, z) position under a clicked screen cell, using the same
+/// view mapping `render_map_view` just drew with — for click-to-travel (user
+/// request, 2026-09-17: "click here with a mouse, and I am dropped in the
+/// place"). Must be called with the exact same `area`/`zoom_m` the last
+/// `render_map_view` call used, or the click will map to the wrong spot.
+pub fn screen_to_world(camera: &Camera, world: &World, zoom_m: Option<f64>, area: Rect, col: u16, row: u16) -> (f64, f64) {
+    let w_dots = area.width as u32 * 2;
+    let h_dots = area.height as u32 * 4;
+    let (center_x, center_z, metres_per_dot) = compute_view(camera, world, zoom_m, w_dots, h_dots);
+    // Inverse of `to_dot`, at the centre of the clicked character cell.
+    let dx = (col as f64 * 2.0 + 1.0) - w_dots as f64 / 2.0;
+    let dz = h_dots as f64 / 2.0 - (row as f64 * 4.0 + 2.0);
+    (center_x + dx * metres_per_dot, center_z + dz * metres_per_dot)
+}
+
+/// Shared view-mapping math between rendering and `screen_to_world` — they
+/// must agree exactly, or a click would land somewhere other than where it
+/// visibly was on screen.
+fn compute_view(camera: &Camera, world: &World, zoom_m: Option<f64>, w_dots: u32, h_dots: u32) -> (f64, f64, f64) {
+    // `zoom_m` (set/cleared with `[`/`]`, see App::on_key) is a local radius
+    // around the camera — the whole-extent overview alone turned out not to
+    // be "recognizable on a house orientation basis" (real user feedback,
+    // 2026-09-17): at whole-city scale, an individual house is a dot or two,
+    // not a shape you could match to real life. `None` keeps the original
+    // whole-extent behaviour. The procedural world has no finite extent
+    // either way, so it always uses a fixed local scale.
+    if let Some(radius) = zoom_m {
+        let span = (radius * 2.0).max(20.0);
+        let mpd = (span / (w_dots as f64 * 0.92)).max(span / (h_dots as f64 * 0.92));
+        (camera.pos.x, camera.pos.z, mpd.max(0.05))
+    } else {
+        let extent = if world.procedural { None } else { world_extent(world) };
+        match extent {
+            Some((min_x, max_x, min_z, max_z)) => {
+                let cx = (min_x + max_x) * 0.5;
+                let cz = (min_z + max_z) * 0.5;
+                let span_x = (max_x - min_x).max(20.0);
+                let span_z = (max_z - min_z).max(20.0);
+                // Braille dots are square (2 wide x 4 tall dots inside a cell
+                // that's ~1 wide x 2 tall) so one scale serves both axes,
+                // taking whichever axis needs more zoom-out to fit its span.
+                let mpd = (span_x / (w_dots as f64 * 0.92)).max(span_z / (h_dots as f64 * 0.92));
+                (cx, cz, mpd.max(0.05))
+            }
+            None => (camera.pos.x, camera.pos.z, 0.7),
+        }
     }
 }
 

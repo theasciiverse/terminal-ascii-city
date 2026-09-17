@@ -68,6 +68,7 @@ impl App {
                             city.lamps,
                             city.green_areas,
                             city.trees,
+                            city.places,
                             city.road_graph,
                             city.lat0,
                             city.lon0,
@@ -95,6 +96,24 @@ impl App {
             show_map: false,
             map_zoom_m: None,
         }
+    }
+
+    /// Click-to-travel from the map view (user request, 2026-09-17: "click
+    /// here with a mouse, and I am dropped in the place"). Declines the
+    /// travel rather than dropping the camera inside a wall if the clicked
+    /// point falls inside a building's footprint — same clearance
+    /// `try_move`/`find_open_spawn` already enforce, just checked once here
+    /// instead of incrementally.
+    pub fn travel_to(&mut self, world_x: f64, world_z: f64) {
+        if self.world.point_in_building(world_x, world_z, crate::world::PLAYER_RADIUS) {
+            debug!("travel_to: ({world_x:.1},{world_z:.1}) is inside a building, ignoring click");
+            return;
+        }
+        self.camera.pos.x = world_x;
+        self.camera.pos.z = world_z;
+        self.show_map = false;
+        self.world.regenerate_near(self.camera.pos);
+        debug!("travelled to ({world_x:.1},{world_z:.1})");
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {

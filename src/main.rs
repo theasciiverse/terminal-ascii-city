@@ -12,12 +12,12 @@ mod world;
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{self, Event};
+use crossterm::event::{self, Event, MouseButton, MouseEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::ExecutableCommand;
+use crossterm::{execute, ExecutableCommand};
 use log::debug;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::Alignment;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
@@ -39,11 +39,15 @@ fn main() -> io::Result<()> {
 
     enable_raw_mode()?;
     io::stdout().execute(EnterAlternateScreen)?;
+    // Mouse capture for click-to-travel in the map view (user request,
+    // 2026-09-17: "click here with a mouse, and I am dropped in the place").
+    execute!(io::stdout(), crossterm::event::EnableMouseCapture)?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let result = run(&mut terminal, city);
 
+    execute!(io::stdout(), crossterm::event::DisableMouseCapture)?;
     disable_raw_mode()?;
     io::stdout().execute(LeaveAlternateScreen)?;
     debug!("terminal-ascii-city exiting");
@@ -80,8 +84,15 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, city: osm::CitySel
         let frame_start = Instant::now();
 
         while event::poll(Duration::ZERO)? {
-            if let Event::Key(key) = event::read()? {
-                app.on_key(key);
+            match event::read()? {
+                Event::Key(key) => app.on_key(key),
+                Event::Mouse(m) if app.show_map && matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) => {
+                    let size = terminal.size()?;
+                    let area = Rect { x: 0, y: 0, width: size.width, height: size.height };
+                    let (wx, wz) = mapview::screen_to_world(&app.camera, &app.world, app.map_zoom_m, area, m.column, m.row);
+                    app.travel_to(wx, wz);
+                }
+                _ => {}
             }
         }
 

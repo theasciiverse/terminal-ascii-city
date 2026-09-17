@@ -81,6 +81,24 @@ pub struct Tree {
     pub z: f64,
 }
 
+/// A real OSM `place` node (suburb/town/village/neighbourhood name). Added
+/// after user feedback (2026-09-17, showing a real MapSCII screenshot): a
+/// place name printed on the map — like MapSCII's own "Häggvik" — is the
+/// actual thing that makes a map overview recognizable, not the street
+/// pattern alone. Shown at every zoom level in the map overview, unlike
+/// street names (which are gated to avoid clutter at whole-city scale).
+pub struct PlaceName {
+    pub x: f64,
+    pub z: f64,
+    pub name: String,
+    /// Lower = more important (city < town < suburb < neighbourhood < ...) —
+    /// not used to filter yet, kept for when zoom-dependent thinning is worth
+    /// adding (real MapSCII screenshots the user shared show only major city
+    /// names at whole-region zoom, more names appearing as you zoom in).
+    #[allow(dead_code)]
+    pub rank: u8,
+}
+
 /// Same reference location as `osm::DEMO_BBOX`'s centre, duplicated here
 /// rather than imported to avoid `world` depending on `osm` (which already
 /// depends on `world` for `Building`/`PLAYER_RADIUS`). Used for the
@@ -95,6 +113,7 @@ pub struct World {
     pub lamps: Vec<StreetLamp>,
     pub green_areas: Vec<GreenArea>,
     pub trees: Vec<Tree>,
+    pub places: Vec<PlaceName>,
     pub road_graph: crate::roadgraph::RoadGraph,
     pub lat0: f64,
     pub lon0: f64,
@@ -142,6 +161,7 @@ impl World {
             lamps: Vec::new(),
             green_areas: Vec::new(),
             trees: Vec::new(),
+            places: Vec::new(),
             road_graph: crate::roadgraph::RoadGraph { nodes: Vec::new(), signal_junctions: Vec::new() },
             lat0: FALLBACK_LAT,
             lon0: FALLBACK_LON,
@@ -166,6 +186,7 @@ impl World {
         lamps: Vec<StreetLamp>,
         green_areas: Vec<GreenArea>,
         trees: Vec<Tree>,
+        places: Vec<PlaceName>,
         road_graph: crate::roadgraph::RoadGraph,
         lat0: f64,
         lon0: f64,
@@ -176,6 +197,7 @@ impl World {
             lamps,
             green_areas,
             trees,
+            places,
             road_graph,
             lat0,
             lon0,
