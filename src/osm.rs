@@ -132,11 +132,13 @@ struct OverpassElement {
     lon: Option<f64>,
 }
 
-/// Same query shape as `overpass.js::buildQuery(bbox, 'core', ...)`: buildings,
-/// streets, and traffic-signal nodes in one request. Streets/signals are
-/// fetched now but not yet consumed — that's Phase 3 (the road graph), see
-/// CLAUDE.md. `out geom` inlines coordinates so there's no separate node
-/// lookup pass, same reasoning upstream documents for it.
+/// Same core tag set as `overpass.js::buildQuery(bbox, 'core', ...)`
+/// (buildings, streets, traffic-signal nodes), plus its separate "detail"
+/// layer's tags (parks/forest/water, `natural=tree`) folded into this same
+/// single request rather than a second best-effort one — added in response
+/// to real user feedback (2026-09-17) that a vegetation-free area rendered as
+/// one featureless pavement expanse. `out geom` inlines coordinates so
+/// there's no separate node lookup pass, same reasoning upstream documents.
 fn build_query(bbox: Bbox, timeout_sec: u32) -> String {
     let [s, w, n, e] = bbox;
     format!(
@@ -145,6 +147,10 @@ fn build_query(bbox: Bbox, timeout_sec: u32) -> String {
          \u{20}\u{20}nwr[\"building\"]({s},{w},{n},{e});\n\
          \u{20}\u{20}way[\"highway\"]({s},{w},{n},{e});\n\
          \u{20}\u{20}node[\"highway\"=\"traffic_signals\"]({s},{w},{n},{e});\n\
+         \u{20}\u{20}nwr[\"leisure\"~\"^(park|garden|pitch)$\"]({s},{w},{n},{e});\n\
+         \u{20}\u{20}nwr[\"landuse\"~\"^(grass|forest|meadow|farmland|cemetery)$\"]({s},{w},{n},{e});\n\
+         \u{20}\u{20}nwr[\"natural\"~\"^(wood|water)$\"]({s},{w},{n},{e});\n\
+         \u{20}\u{20}node[\"natural\"=\"tree\"]({s},{w},{n},{e});\n\
          );\n\
          out geom;"
     )
@@ -361,6 +367,35 @@ fn tint(color: (u8, u8, u8), seed_x: f64, seed_z: f64) -> (u8, u8, u8) {
     )
 }
 
+/// Classify a green-area element by its tags, matching the tag set
+/// `overpass.js`'s "detail" layer fetches (`leisure`/`landuse`/`natural`).
+/// Added in response to real user feedback (2026-09-17): a sparse suburban
+/// area with no vegetation data at all rendered as one huge, featureless
+/// pavement expanse.
+fn green_kind_of(tags: &HashMap<String, String>) -> Option<crate::world::GreenKind> {
+    use crate::world::GreenKind;
+    if let Some(leisure) = tags.get("leisure") {
+        if matches!(leisure.as_str(), "park" | "garden" | "pitch") {
+            return Some(GreenKind::Park);
+        }
+    }
+    if let Some(landuse) = tags.get("landuse") {
+        match landuse.as_str() {
+            "forest" => return Some(GreenKind::Forest),
+            "grass" | "meadow" | "farmland" | "cemetery" => return Some(GreenKind::Park),
+            _ => {}
+        }
+    }
+    if let Some(natural) = tags.get("natural") {
+        match natural.as_str() {
+            "wood" => return Some(GreenKind::Forest),
+            "water" => return Some(GreenKind::Water),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Road width in metres by highway class — same `ROAD_W` table `osm.js` uses.
 fn road_width(class: &str) -> f64 {
     match class {
@@ -416,6 +451,8 @@ pub struct DemoCity {
     pub buildings: Vec<Building>,
     pub roads: Vec<Road>,
     pub lamps: Vec<StreetLamp>,
+    pub green_areas: Vec<crate::world::GreenArea>,
+    pub trees: Vec<crate::world::Tree>,
     pub road_graph: RoadGraph,
     pub lat0: f64,
     pub lon0: f64,
@@ -442,6 +479,8 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
     let mut roads = Vec::new();
     let mut signal_node_ids = Vec::new();
     let mut signal_points = Vec::new();
+    let mut green_areas = Vec::new();
+    let mut trees = Vec::new();
 
     for el in &elements {
         if el.kind == "node" && el.tags.get("highway").map(|s| s.as_str()) == Some("traffic_signals") {
@@ -449,6 +488,36 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
                 signal_node_ids.push(el.id);
                 signal_points.push(projection.project(lat, lon));
             }
+            continue;
+        }
+
+        if el.kind == "node" && el.tags.get("natural").map(|s| s.as_str()) == Some("tree") {
+            if let (Some(lat), Some(lon)) = (el.lat, el.lon) {
+                let (x, z) = projection.project(lat, lon);
+                trees.push(crate::world::Tree { x, z });
+            }
+            continue;
+        }
+
+        if let Some(kind) = green_kind_of(&el.tags) {
+            if el.kind == "way" && el.geometry.len() >= 3 {
+                let mut min_x = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut min_z = f64::INFINITY;
+                let mut max_z = f64::NEG_INFINITY;
+                for p in &el.geometry {
+                    let (x, z) = projection.project(p.lat, p.lon);
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_z = min_z.min(z);
+                    max_z = max_z.max(z);
+                }
+                if min_x.is_finite() && max_x > min_x && max_z > min_z {
+                    green_areas.push(crate::world::GreenArea { min_x, max_x, min_z, max_z, kind });
+                }
+            }
+            // Relations (multipolygon parks etc.) skipped, same simplification
+            // as building relations above.
             continue;
         }
 
@@ -521,7 +590,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
 
     debug!(
         "osm: {} elements -> {} buildings ({} relations skipped), {} roads, {} signal nodes, \
-         {} signal junctions, {} lamps",
+         {} signal junctions, {} lamps, {} green areas, {} trees",
         elements.len(),
         buildings.len(),
         skipped_relations,
@@ -529,6 +598,8 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
         signal_node_ids.len(),
         road_graph.signal_junctions.len(),
         lamps.len(),
+        green_areas.len(),
+        trees.len(),
     );
 
     let [s, w, n, e] = bbox;
@@ -536,6 +607,8 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
         buildings,
         roads,
         lamps,
+        green_areas,
+        trees,
         road_graph,
         lat0: (s + n) / 2.0,
         lon0: (w + e) / 2.0,

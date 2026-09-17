@@ -51,7 +51,16 @@ impl App {
                     debug!("osm: loaded {} buildings for {label}", city.buildings.len());
                     let spawn = osm::find_open_spawn(&city.buildings);
                     (
-                        World::from_osm(city.buildings, city.roads, city.lamps, city.road_graph, city.lat0, city.lon0),
+                        World::from_osm(
+                            city.buildings,
+                            city.roads,
+                            city.lamps,
+                            city.green_areas,
+                            city.trees,
+                            city.road_graph,
+                            city.lat0,
+                            city.lon0,
+                        ),
                         spawn,
                     )
                 }

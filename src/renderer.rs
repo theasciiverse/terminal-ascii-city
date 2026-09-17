@@ -171,7 +171,17 @@ fn ground_color(hit: Vec3, world: &World, roads: &[&Road]) -> (u8, u8, u8) {
         return match nearest {
             Some((_, true)) => (42, 42, 45),   // asphalt carriageway
             Some((_, false)) => (95, 90, 78),  // sidewalk / footway pavement
-            None => (58, 64, 54),              // off-street ground (courtyard, plaza)
+            // Off-street: real park/forest/water colour when the point falls
+            // inside a fetched green area (added in response to real user
+            // feedback, 2026-09-17, that a sparse suburban area with no
+            // vegetation data rendered as one huge featureless pavement
+            // expanse), otherwise the generic off-street tone.
+            None => match world.green_area_at(hit.x, hit.z).map(|g| g.kind) {
+                Some(crate::world::GreenKind::Park) => (60, 110, 55),
+                Some(crate::world::GreenKind::Forest) => (35, 75, 40),
+                Some(crate::world::GreenKind::Water) => (45, 95, 150),
+                None => (58, 64, 54),
+            },
         };
     }
     let half_street = world.street_width * 0.5;
@@ -380,6 +390,15 @@ pub fn render_scene(
         draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, lamp_color, '█');
     }
 
+    // Trees (real OSM `natural=tree` nodes) — added in response to real user
+    // feedback (2026-09-17) that a sparse suburban area had nothing to serve
+    // as a landmark. A canopy-height marker, not real canopy geometry.
+    const TREE_COLOR: (u8, u8, u8) = (55, 120, 50);
+    for tree in world.trees_within(camera.pos, MAX_DIST) {
+        let pos = Vec3::new(tree.x, 2.0, tree.z);
+        draw_point(buf, area, &cam_local, camera.pos, pos, &candidates, TREE_COLOR, '#');
+    }
+
     // Street/building name labels — off by default (`N` toggles), and capped
     // to a much shorter distance than MAX_DIST: legible text needs to be much
     // closer than a lit silhouette does. Real OSM data almost always names
@@ -488,6 +507,27 @@ fn draw_minimap(buf: &mut Buffer, area: Rect, camera: &Camera, world: &World, no
         for col in origin_col..origin_col + diameter_cols {
             if in_circle(col, row) {
                 put(buf, col, row, '.', (40, 42, 46));
+            }
+        }
+    }
+
+    // Green areas as a filled patch — parks/forests/water make good, memorable
+    // landmarks on a minimap (that's the whole point of showing them here).
+    for row in origin_row..origin_row + diameter_rows {
+        for col in origin_col..origin_col + diameter_cols {
+            if !in_circle(col, row) {
+                continue;
+            }
+            // Inverse of world_to_cell, cell centre -> world position.
+            let wx = camera.pos.x + (col - center_col) as f64 / RADIUS_CELLS * RADIUS_METERS;
+            let wz = camera.pos.z - (row - center_row) as f64 / (RADIUS_CELLS * ROW_ASPECT) * RADIUS_METERS;
+            if let Some(g) = world.green_area_at(wx, wz) {
+                let color = match g.kind {
+                    crate::world::GreenKind::Park => (60, 110, 55),
+                    crate::world::GreenKind::Forest => (35, 75, 40),
+                    crate::world::GreenKind::Water => (45, 95, 150),
+                };
+                put(buf, col, row, ':', color);
             }
         }
     }

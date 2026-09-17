@@ -47,6 +47,36 @@ pub struct StreetLamp {
     pub z: f64,
 }
 
+/// What kind of ground cover a `GreenArea` is — drives its ground colour.
+/// Added in response to real user feedback (2026-09-17): a sparse suburban
+/// area with no vegetation data at all rendered as one huge, featureless
+/// pavement expanse, both ugly and genuinely disorienting (nothing to use as
+/// a landmark).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GreenKind {
+    Park,
+    Forest,
+    Water,
+}
+
+/// A park/forest/water area, real footprint collapsed to its axis-aligned
+/// bounding box — same deliberate simplification as `Building` (see
+/// `osm::load_city`'s doc comment), not the true polygon shape.
+pub struct GreenArea {
+    pub min_x: f64,
+    pub max_x: f64,
+    pub min_z: f64,
+    pub max_z: f64,
+    pub kind: GreenKind,
+}
+
+/// A real OSM `natural=tree` node. Rendered as a simple vertical prop, not
+/// real canopy geometry.
+pub struct Tree {
+    pub x: f64,
+    pub z: f64,
+}
+
 /// Same reference location as `osm::DEMO_BBOX`'s centre, duplicated here
 /// rather than imported to avoid `world` depending on `osm` (which already
 /// depends on `world` for `Building`/`PLAYER_RADIUS`). Used for the
@@ -59,6 +89,8 @@ pub struct World {
     pub buildings: Vec<Building>,
     pub roads: Vec<Road>,
     pub lamps: Vec<StreetLamp>,
+    pub green_areas: Vec<GreenArea>,
+    pub trees: Vec<Tree>,
     pub road_graph: crate::roadgraph::RoadGraph,
     pub lat0: f64,
     pub lon0: f64,
@@ -104,6 +136,8 @@ impl World {
             buildings: Vec::new(),
             roads: Vec::new(),
             lamps: Vec::new(),
+            green_areas: Vec::new(),
+            trees: Vec::new(),
             road_graph: crate::roadgraph::RoadGraph { nodes: Vec::new(), signal_junctions: Vec::new() },
             lat0: FALLBACK_LAT,
             lon0: FALLBACK_LON,
@@ -126,6 +160,8 @@ impl World {
         buildings: Vec<Building>,
         roads: Vec<Road>,
         lamps: Vec<StreetLamp>,
+        green_areas: Vec<GreenArea>,
+        trees: Vec<Tree>,
         road_graph: crate::roadgraph::RoadGraph,
         lat0: f64,
         lon0: f64,
@@ -134,6 +170,8 @@ impl World {
             buildings,
             roads,
             lamps,
+            green_areas,
+            trees,
             road_graph,
             lat0,
             lon0,
@@ -143,6 +181,28 @@ impl World {
             seed: 0,
             centered_on: (0, 0),
         }
+    }
+
+    /// The nearest green area (if any) whose bounding box contains (x, z),
+    /// for ground colouring — see `renderer::ground_color`.
+    pub fn green_area_at(&self, x: f64, z: f64) -> Option<&GreenArea> {
+        self.green_areas
+            .iter()
+            .find(|g| x >= g.min_x && x <= g.max_x && z >= g.min_z && z <= g.max_z)
+    }
+
+    /// Every tree within `radius` of `pos` — same broad-phase cull reasoning
+    /// as `buildings_within`/`roads_within`.
+    pub fn trees_within(&self, pos: Vec3, radius: f64) -> Vec<&Tree> {
+        let r2 = radius * radius;
+        self.trees
+            .iter()
+            .filter(|t| {
+                let dx = t.x - pos.x;
+                let dz = t.z - pos.z;
+                dx * dx + dz * dz <= r2
+            })
+            .collect()
     }
 
     /// Every road whose bounding box could plausibly be within `radius` of
