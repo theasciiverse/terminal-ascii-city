@@ -17,7 +17,7 @@ pub struct App {
 
 impl App {
     pub fn new(seed: u64) -> Self {
-        let world = World::generate(seed, 8);
+        let world = World::new(seed);
         let camera = Camera::new(Vec3::new(0.0, EYE_HEIGHT, 0.0), 0.0, 0.0, 70.0, 1.0);
         debug!("world generated: seed={seed} buildings={}", world.buildings.len());
         App {
@@ -53,5 +53,6 @@ impl App {
         }
 
         self.camera.rebuild_basis();
+        self.world.regenerate_near(self.camera.pos);
     }
 }

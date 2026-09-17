@@ -14,6 +14,10 @@ pub struct World {
     pub buildings: Vec<Building>,
     pub block_size: f64,
     pub street_width: f64,
+    seed: u64,
+    /// Block coordinates the current `buildings` list was generated around —
+    /// used to skip regenerating when the camera hasn't left that block yet.
+    centered_on: (i64, i64),
 }
 
 /// Cheap deterministic integer hash (splitmix64-style finalizer) — good enough
@@ -30,23 +34,55 @@ fn hash2(seed: u64, x: i64, z: i64) -> u64 {
     h
 }
 
-impl World {
-    /// Generate a small deterministic grid of city blocks around the origin.
-    /// `radius_blocks` blocks in each direction from (0,0).
-    pub fn generate(seed: u64, radius_blocks: i64) -> Self {
-        let block_size = 20.0;
-        let street_width = 6.0;
-        let footprint = block_size - street_width;
+/// How many blocks out to generate around the camera each time it crosses
+/// into a new block. Must cover the renderer's MAX_DIST (120 units / 20 per
+/// block = 6 blocks) with margin so nothing pops in at the view horizon.
+const GEN_RADIUS_BLOCKS: i64 = 8;
 
-        let mut buildings = Vec::new();
-        for bx in -radius_blocks..=radius_blocks {
-            for bz in -radius_blocks..=radius_blocks {
-                // The spawn block always stays open ground — the camera starts
-                // at the world origin and must not spawn embedded in a wall.
-                if bx == 0 && bz == 0 {
+impl World {
+    /// An "infinite" deterministic city: no fixed extent, blocks are hashed
+    /// from their absolute coordinates so revisiting the same block always
+    /// reproduces the same building, however far from the origin it is.
+    /// Placeholder generation only — see CLAUDE.md "Open questions" for the
+    /// real-OSM-data replacement plan.
+    pub fn new(seed: u64) -> Self {
+        let mut world = World {
+            buildings: Vec::new(),
+            block_size: 20.0,
+            street_width: 6.0,
+            seed,
+            centered_on: (i64::MIN, i64::MIN), // force the first regenerate to run
+        };
+        world.regenerate_near(Vec3::new(0.0, 0.0, 0.0));
+        world
+    }
+
+    /// Regenerate `buildings` for the `GEN_RADIUS_BLOCKS` neighbourhood around
+    /// whichever block `pos` falls in. Cheap no-op if the camera is still in
+    /// the block the last regeneration was centered on. Always keeps the
+    /// camera's current block open ground, so walking never traps the camera
+    /// inside a wall — a placeholder stand-in for real collision detection
+    /// against building footprints.
+    pub fn regenerate_near(&mut self, pos: Vec3) {
+        let cbx = (pos.x / self.block_size).round() as i64;
+        let cbz = (pos.z / self.block_size).round() as i64;
+        if (cbx, cbz) == self.centered_on {
+            return;
+        }
+        self.centered_on = (cbx, cbz);
+
+        let footprint = self.block_size - self.street_width;
+        let half = footprint * 0.5;
+
+        self.buildings.clear();
+        for dx in -GEN_RADIUS_BLOCKS..=GEN_RADIUS_BLOCKS {
+            for dz in -GEN_RADIUS_BLOCKS..=GEN_RADIUS_BLOCKS {
+                let bx = cbx + dx;
+                let bz = cbz + dz;
+                if bx == cbx && bz == cbz {
                     continue;
                 }
-                let h = hash2(seed, bx, bz);
+                let h = hash2(self.seed, bx, bz);
                 // Leave roughly one block in six as open ground (park/plaza).
                 if h % 6 == 0 {
                     continue;
@@ -54,21 +90,14 @@ impl World {
                 let height = 4.0 + (h % 40) as f64;
                 let (r, g, b) = palette(h);
 
-                let cx = bx as f64 * block_size;
-                let cz = bz as f64 * block_size;
-                let half = footprint * 0.5;
-                buildings.push(Building {
+                let cx = bx as f64 * self.block_size;
+                let cz = bz as f64 * self.block_size;
+                self.buildings.push(Building {
                     min: Vec3::new(cx - half, 0.0, cz - half),
                     max: Vec3::new(cx + half, height, cz + half),
                     color: (r, g, b),
                 });
             }
-        }
-
-        World {
-            buildings,
-            block_size,
-            street_width,
         }
     }
 }

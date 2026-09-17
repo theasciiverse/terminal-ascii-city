@@ -116,9 +116,20 @@ per the catalog convention — raw key events, quit transition, a position/headi
 recognizable skyline silhouette against sky, buildings shaded by facing, no crashes over a
 multi-second run with movement.
 
-One real bug caught and fixed during that verification: the world generator could place a building
-on the spawn block, embedding the camera in solid geometry at (0, EYE_HEIGHT, 0). Fixed by forcing
-the origin block permanently open.
+Two real bugs caught and fixed during that verification, both from actually running it rather than
+just reading the code:
+
+- The world generator could place a building on the spawn block, embedding the camera in solid
+  geometry at (0, EYE_HEIGHT, 0). Fixed by forcing the origin block permanently open.
+- The placeholder world was a fixed ±160-unit bounded grid. Walking past it (confirmed via a real
+  screenshot from the user, `pos.z=241`) left you staring at near-empty fog with no city left to
+  render, since the render distance is 120 units but nothing existed past the grid edge. Fixed by
+  regenerating the local block neighbourhood around the camera's current position instead of a
+  one-time fixed-origin grid — the city is now unbounded, matching how every other "walkable ASCII
+  city" prior-art project already works (Inkapa's Go raycaster, AsciiWorldEngine). The block the
+  camera currently stands on is always kept open as a side effect, which also subsumes the original
+  spawn-block fix and stands in for real collision detection until real OSM footprints replace this
+  placeholder generator.
 
 ### Phase 2 — Real OSM ingestion (not started)
 Overpass query by bounding box, replace `world.rs`'s hashed placeholder boxes with real building
