@@ -1,6 +1,7 @@
 mod app;
 mod camera;
 mod math;
+mod osm;
 mod renderer;
 mod world;
 
@@ -41,6 +42,8 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
     let mut app = App::new(1);
     let mut last_snapshot = Instant::now();
 
+    let mut last_render_ms = 0.0;
+
     while app.running {
         let frame_start = Instant::now();
 
@@ -50,12 +53,14 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
             }
         }
 
+        let render_start = Instant::now();
         terminal.draw(|f| {
             let area = f.area();
             renderer::render_scene(f, area, &app.camera, &app.world);
             let status = format!(
-                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} — WASD move, J/L turn, I/K look, Q quit ",
-                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch
+                " pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms buildings={} — WASD move, J/L turn, I/K look, Q quit ",
+                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch,
+                last_render_ms, app.world.buildings.len()
             );
             if area.height > 0 {
                 let bar_area = ratatui::layout::Rect {
@@ -67,11 +72,13 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
                 f.render_widget(Paragraph::new(status), bar_area);
             }
         })?;
+        last_render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
 
         if last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
             debug!(
-                "snapshot: pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2}",
-                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch
+                "snapshot: pos=({:.1},{:.1},{:.1}) yaw={:.2} pitch={:.2} render={:.1}ms",
+                app.camera.pos.x, app.camera.pos.y, app.camera.pos.z, app.camera.yaw, app.camera.pitch,
+                last_render_ms
             );
             last_snapshot = Instant::now();
         }

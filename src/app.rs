@@ -1,13 +1,26 @@
 use crossterm::event::{KeyCode, KeyEvent};
-use log::debug;
+use log::{debug, warn};
 
 use crate::camera::{Camera, EYE_HEIGHT};
 use crate::math::Vec3;
+use crate::osm;
 use crate::world::World;
 
 const MOVE_STEP: f64 = 1.0;
 const TURN_STEP: f64 = 0.08;
 const PITCH_LIMIT: f64 = std::f64::consts::FRAC_PI_2 * 0.9;
+
+/// Reject a move that would land inside (or within `world::PLAYER_RADIUS` of)
+/// a building's footprint. XZ only — eye height is always below any
+/// building's base, so Y never needs checking.
+fn try_move(world: &World, pos: Vec3, delta: Vec3) -> Vec3 {
+    let candidate = pos + delta;
+    if world.point_in_building(candidate.x, candidate.z, crate::world::PLAYER_RADIUS) {
+        pos
+    } else {
+        candidate
+    }
+}
 
 pub struct App {
     pub camera: Camera,
@@ -16,10 +29,28 @@ pub struct App {
 }
 
 impl App {
+    /// Tries the real Overpass demo-city bbox first (Phase 2); falls back to
+    /// the infinite procedural placeholder on any fetch/parse failure, same
+    /// resilience philosophy `overpass.js` documents ("press P for the
+    /// procedural city") rather than a hard failure to launch.
     pub fn new(seed: u64) -> Self {
-        let world = World::new(seed);
-        let camera = Camera::new(Vec3::new(0.0, EYE_HEIGHT, 0.0), 0.0, 0.0, 70.0, 1.0);
-        debug!("world generated: seed={seed} buildings={}", world.buildings.len());
+        let (world, spawn) = match osm::load_demo_city() {
+            Ok(buildings) if !buildings.is_empty() => {
+                debug!("osm: loaded {} buildings for the demo city", buildings.len());
+                let spawn = osm::find_open_spawn(&buildings);
+                (World::from_osm(buildings), spawn)
+            }
+            Ok(_) => {
+                warn!("osm: demo city query returned no buildings, falling back to procedural");
+                (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
+            }
+            Err(e) => {
+                warn!("osm: could not load demo city ({e}), falling back to procedural");
+                (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
+            }
+        };
+        let camera = Camera::new(spawn, 0.0, 0.0, 70.0, 1.0);
+        debug!("world ready: procedural={} buildings={}", world.procedural, world.buildings.len());
         App {
             camera,
             world,
@@ -33,10 +64,10 @@ impl App {
         let right = Vec3::new(self.camera.right.x, 0.0, self.camera.right.z).normalize();
 
         match key.code {
-            KeyCode::Char('w') | KeyCode::Up => self.camera.pos = self.camera.pos + flat_view * MOVE_STEP,
-            KeyCode::Char('s') | KeyCode::Down => self.camera.pos = self.camera.pos - flat_view * MOVE_STEP,
-            KeyCode::Char('a') => self.camera.pos = self.camera.pos - right * MOVE_STEP,
-            KeyCode::Char('d') => self.camera.pos = self.camera.pos + right * MOVE_STEP,
+            KeyCode::Char('w') | KeyCode::Up => self.camera.pos = try_move(&self.world, self.camera.pos, flat_view * MOVE_STEP),
+            KeyCode::Char('s') | KeyCode::Down => self.camera.pos = try_move(&self.world, self.camera.pos, flat_view * -MOVE_STEP),
+            KeyCode::Char('a') => self.camera.pos = try_move(&self.world, self.camera.pos, right * -MOVE_STEP),
+            KeyCode::Char('d') => self.camera.pos = try_move(&self.world, self.camera.pos, right * MOVE_STEP),
             KeyCode::Char('j') | KeyCode::Left => self.camera.yaw -= TURN_STEP,
             KeyCode::Char('l') | KeyCode::Right => self.camera.yaw += TURN_STEP,
             KeyCode::Char('i') => {

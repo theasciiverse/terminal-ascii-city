@@ -1,5 +1,14 @@
 use crate::math::Vec3;
 
+/// Minimum clearance to keep between the camera and any building footprint.
+/// Not just a "don't clip through walls" check — a zero-radius point check
+/// let the camera walk flush against a wall (confirmed at 0.28m during Phase
+/// 2 testing, 2026-09-17), which fills the whole FOV with one nearby surface
+/// at a near-identical shallow angle and reads on screen as a flat,
+/// featureless field. Shared by `App::try_move` and `osm::find_open_spawn` so
+/// neither can place the camera closer than the other keeps it.
+pub const PLAYER_RADIUS: f64 = 0.5;
+
 /// Axis-aligned building block. Placeholder geometry only — this is the stand-in
 /// for real OSM building footprints (see CLAUDE.md "Open questions"), just enough
 /// box geometry to prove the raycast-to-ASCII-ramp render pass end to end before
@@ -14,6 +23,10 @@ pub struct World {
     pub buildings: Vec<Building>,
     pub block_size: f64,
     pub street_width: f64,
+    /// True for the infinite hashed placeholder city; false for a fixed real
+    /// (or fixed-extent) extract, e.g. a loaded OSM bbox, where there is no
+    /// "next block" to hash and the ground has no procedural street pattern.
+    pub procedural: bool,
     seed: u64,
     /// Block coordinates the current `buildings` list was generated around —
     /// used to skip regenerating when the camera hasn't left that block yet.
@@ -50,6 +63,7 @@ impl World {
             buildings: Vec::new(),
             block_size: 20.0,
             street_width: 6.0,
+            procedural: true,
             seed,
             centered_on: (i64::MIN, i64::MIN), // force the first regenerate to run
         };
@@ -57,13 +71,67 @@ impl World {
         world
     }
 
+    /// A fixed, finite world loaded from real data (currently: an OSM extract
+    /// collapsed to building bounding boxes — see `osm::load_demo_city`).
+    /// No hashing, no regeneration: `buildings` is exactly what was fetched.
+    pub fn from_osm(buildings: Vec<Building>) -> Self {
+        World {
+            buildings,
+            block_size: 20.0,
+            street_width: 6.0,
+            procedural: false,
+            seed: 0,
+            centered_on: (0, 0),
+        }
+    }
+
+    /// True if (x, z) falls within `radius` of any building's footprint. The
+    /// procedural world sidesteps needing this by always keeping the camera's
+    /// current block open (see `regenerate_near`); a fixed real-data world has
+    /// no such escape hatch, so ordinary walking needs an actual collision
+    /// check — confirmed necessary by walking straight into a real Manhattan
+    /// building during Phase 2 testing (2026-09-17) and getting trapped in its
+    /// AABB, the same failure shape as the original procedural spawn-block bug.
+    /// See `PLAYER_RADIUS` for why `radius` isn't just zero.
+    pub fn point_in_building(&self, x: f64, z: f64, radius: f64) -> bool {
+        self.buildings.iter().any(|b| {
+            x >= b.min.x - radius
+                && x <= b.max.x + radius
+                && z >= b.min.z - radius
+                && z <= b.max.z + radius
+        })
+    }
+
+    /// Every building whose footprint could plausibly be within `radius` of
+    /// `pos` — a broad-phase distance cull so the renderer's per-cell raycast
+    /// only tests nearby geometry instead of the whole (possibly thousands of
+    /// buildings) world every frame. Necessary as soon as `buildings` stops
+    /// being a small local neighbourhood, which a real OSM extract isn't.
+    pub fn buildings_within(&self, pos: Vec3, radius: f64) -> Vec<&Building> {
+        let r2 = radius * radius;
+        self.buildings
+            .iter()
+            .filter(|b| {
+                let cx = pos.x.clamp(b.min.x, b.max.x);
+                let cz = pos.z.clamp(b.min.z, b.max.z);
+                let dx = pos.x - cx;
+                let dz = pos.z - cz;
+                dx * dx + dz * dz <= r2
+            })
+            .collect()
+    }
+
     /// Regenerate `buildings` for the `GEN_RADIUS_BLOCKS` neighbourhood around
     /// whichever block `pos` falls in. Cheap no-op if the camera is still in
     /// the block the last regeneration was centered on. Always keeps the
     /// camera's current block open ground, so walking never traps the camera
     /// inside a wall — a placeholder stand-in for real collision detection
-    /// against building footprints.
+    /// against building footprints. No-op entirely for a fixed (non-procedural)
+    /// world — there's nothing to hash around.
     pub fn regenerate_near(&mut self, pos: Vec3) {
+        if !self.procedural {
+            return;
+        }
         let cbx = (pos.x / self.block_size).round() as i64;
         let cbz = (pos.z / self.block_size).round() as i64;
         if (cbx, cbz) == self.centered_on {

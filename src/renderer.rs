@@ -4,7 +4,7 @@ use ratatui::Frame;
 
 use crate::camera::Camera;
 use crate::math::Vec3;
-use crate::world::{aabb_normal, ray_aabb, World};
+use crate::world::{aabb_normal, ray_aabb, Building, World};
 
 /// Brightness-to-glyph luminance ramp, darkest to brightest. Same technique
 /// independently confirmed by two other prior-art raycasters (see CLAUDE.md);
@@ -28,10 +28,10 @@ struct Hit {
     normal: Vec3,
 }
 
-fn cast(origin: Vec3, dir: Vec3, world: &World) -> Option<Hit> {
+fn cast(origin: Vec3, dir: Vec3, buildings: &[&Building], world: &World) -> Option<Hit> {
     let mut best: Option<Hit> = None;
 
-    for b in &world.buildings {
+    for b in buildings {
         if let Some(t) = ray_aabb(origin, dir, b.min, b.max) {
             if t < MAX_DIST && best.as_ref().is_none_or(|h| t < h.dist) {
                 let hit_pos = origin + dir * t;
@@ -62,6 +62,12 @@ fn cast(origin: Vec3, dir: Vec3, world: &World) -> Option<Hit> {
 }
 
 fn ground_color(hit: Vec3, world: &World) -> (u8, u8, u8) {
+    if !world.procedural {
+        // A real OSM extract has no procedural block grid to derive a
+        // street/sidewalk pattern from — real street polygons are Phase 3
+        // (see CLAUDE.md's road-graph work). Flat pavement stands in for now.
+        return (55, 54, 50);
+    }
     let half_street = world.street_width * 0.5;
     let fx = (hit.x.rem_euclid(world.block_size) - world.block_size / 2.0).abs();
     let fz = (hit.z.rem_euclid(world.block_size) - world.block_size / 2.0).abs();
@@ -121,25 +127,32 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
     let sun = sun_dir();
     let buf = frame.buffer_mut();
 
+    let cam_local = Camera {
+        pos: camera.pos,
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        view: camera.view,
+        right: camera.right,
+        up: camera.up,
+        fov_scale: camera.fov_scale,
+        aspect,
+    };
+
+    // Broad-phase distance cull, computed once per frame rather than once per
+    // ray: a real OSM extract can hold thousands of buildings (see CLAUDE.md
+    // Phase 2), and testing every one of them against every one of the few
+    // thousand rays in a frame doesn't fit a 30fps budget. `buildings_within`
+    // measures to each building's nearest surface point (not its centre), so
+    // MAX_DIST is the exact radius that can't miss anything a ray could hit.
+    let candidates = world.buildings_within(camera.pos, MAX_DIST);
+
     for cy in 0..area.height {
         for cx in 0..area.width {
             let ndc_x = ((cx as f64 + 0.5) / w) * 2.0 - 1.0;
             let ndc_y = 1.0 - ((cy as f64 + 0.5) / h) * 2.0;
-
-            let mut cam_local = Camera {
-                pos: camera.pos,
-                yaw: camera.yaw,
-                pitch: camera.pitch,
-                view: camera.view,
-                right: camera.right,
-                up: camera.up,
-                fov_scale: camera.fov_scale,
-                aspect,
-            };
-            cam_local.aspect = aspect;
             let dir = cam_local.ray_dir(ndc_x, ndc_y);
 
-            let (color, glyph) = match cast(camera.pos, dir, world) {
+            let (color, glyph) = match cast(camera.pos, dir, &candidates, world) {
                 Some(hit) => {
                     let diffuse = hit.normal.dot(sun).max(0.0);
                     let brightness = 0.35 + diffuse * 0.65;

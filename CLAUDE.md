@@ -151,10 +151,41 @@ just reading the code:
   spawn-block fix and stands in for real collision detection until real OSM footprints replace this
   placeholder generator.
 
-### Phase 2 — Real OSM ingestion (not started)
-Overpass query by bounding box, replace `world.rs`'s hashed placeholder boxes with real building
-footprints/heights and the street graph. Study `psmux/TerminalMap`'s MVT parsing/caching first
-rather than writing ingestion from scratch (see "Live data" above).
+### Phase 2 — Real OSM ingestion ✓ DONE (buildings only)
+`src/osm.rs`: same core Overpass query as `overpass.js` (buildings/streets/signal nodes in one
+request), same demo-city bbox, same endpoint fallback list, real header requirements confirmed by
+hand with `curl` first (`Content-Type`/`User-Agent`/`Accept` all required — a bare `curl
+--data-urlencode` alone gets a 406). `osm::load_demo_city()` fetches, keeps only `building`-tagged
+ways (relations/multipolygons not yet handled — logged, skipped), and collapses each real footprint
+polygon to its axis-aligned bounding box using `osm.js`'s exact projection constants and
+height/material tag logic (see "Key source files"). `App::new` tries this first, falls back to the
+Phase 0/1 procedural world on any fetch/parse failure or empty result — same resilience stance
+`overpass.js` documents.
+
+Verified against the real service, not just compiled: 1915 buildings fetched for the demo bbox in
+~5-8s. That surfaced two real problems only running it caught:
+
+- **Performance**: brute-force per-ray iteration over 1915 buildings would have blown the frame
+  budget. `World::buildings_within()` culls to a camera-local candidate list once per frame before
+  the per-cell raycast loop — confirmed by measurement (added a `render={ms}` readout to the status
+  bar) at ~2.2-2.7ms/frame at 130×40, comfortably inside the 33ms budget.
+- **Resilience**: hit a live 504 from the primary mirror mid-testing, then the client hung against a
+  secondary mirror that a plain `curl` probe had already shown doesn't respond at all from this
+  network — the original 50s per-endpoint timeout meant a ~150s worst case before falling back.
+  Cut to an 8s `connect_timeout` / 20s overall timeout per attempt.
+- **Collision**: walking into a real building with no collision check traps the camera inside its
+  AABB, same failure shape as the original procedural spawn-block bug, just not sidestepped by any
+  "current block stays open" trick this time. Added `World::point_in_building()` (used both for
+  movement and for `find_open_spawn`). Its first version used a zero-radius point check and still let
+  the camera walk flush against a wall (confirmed at 0.28m, which fills the whole FOV with one
+  nearby flat, untextured surface — reads on screen as a flat field, easy to mistake for a rendering
+  bug rather than "standing 28cm from a wall"). Fixed with `PLAYER_RADIUS` (0.5m) clearance.
+
+Not done from `osm.js` yet: the street/highway ways and signal nodes are fetched but not consumed
+(no road graph, no street polygons — ground is still a flat placeholder color in OSM mode), and
+multipolygon (relation) buildings are skipped rather than assembled from their member rings. Real
+footprint shapes (vs. bounding boxes) also not attempted — see the file-level doc comment on
+`osm::load_demo_city` for why that's a deliberate simplification, not an oversight.
 
 ### Phase 3 — Traffic graph, signals, real day/night (not started)
 Port the directed street graph and signal phasing logic; swap the fixed sun direction for
@@ -166,22 +197,27 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
 
 ## Open questions / next steps
 
-- [ ] Overpass query scope for v1 — one hardcoded demo city bbox first, city-picker later
-- [ ] Async network strategy: background fetch + cache vs. blocking on city load (original does
-      the latter in-browser; a terminal frame loop can't afford to block on Overpass/ADS-B calls)
+- [x] Overpass query scope for v1 — hardcoded demo city bbox, done; city-picker still later
+- [ ] Async network strategy: Phase 2 blocks at startup only (before the render loop begins), which
+      sidesteps rather than answers the original concern — a real city-picker (switching bbox at
+      runtime) will need actual background fetch + cache, not a bigger blocking call
 - [ ] Traffic-signal phase math and directed graph: port vs. rewrite decision once the source is
-      read in full (mirrors terminal-orbit's util.c "port vs rewrite" table)
-- [ ] Add `reqwest`, `serde`, `chrono-tz`, `tokio` once Phase 2 starts — not needed for the
-      placeholder-geometry skeleton, deliberately left out of `Cargo.toml` until then
+      read in full (mirrors terminal-orbit's util.c "port vs rewrite" table) — `overpass.js` already
+      fetches the highway ways and signal nodes needed for this, just not consumed yet
+- [ ] Real footprint polygons (and multipolygon/relation buildings) instead of bounding boxes —
+      `osm::load_demo_city`'s doc comment has the reasoning for deferring this
+- [ ] Real street polygons for the ground (currently a flat placeholder color in OSM mode, unlike
+      procedural mode's street/sidewalk pattern)
+- [ ] `chrono-tz` for real day/night (Phase 3) — not needed yet, sun direction is still fixed
 - [ ] `drawille` isn't a dependency yet either — v1 is ASCII-ramp-only per scope; add it when
       street/edge wireframe overlays are actually needed
-- [ ] Not yet a git repo (this lives in the shared `asciiverse` checkout) — give it its own repo
-      once there's enough here to be worth versioning independently, matching `terminal-orbit`
 
 ## Status
 
-Phase 0/1 implemented and verified running (2026-09-17): a real terminal skeleton with a
-placeholder procedural scene, first-person raycast-to-ASCII rendering, and movement, proving the
-render architecture before touching OSM ingestion. Came up in conversation with Claude, 2026-09-17,
-after research confirming nobody has actually built the OSM-plus-live-data combination in a
-terminal.
+Phase 2 implemented and verified against the live Overpass API (2026-09-17): real building
+geometry for the demo-city bbox renders, walks, and collides correctly, with graceful fallback to
+the Phase 0/1 procedural world if the fetch fails. Three real bugs (frame-budget risk, a resilience
+gap against a genuinely dead mirror, and a collision gap) were caught by actually running it against
+live data rather than by reading the code, consistent with how Phase 0/1's bugs were found too. Came
+up in conversation with Claude, 2026-09-17, after research confirming nobody has actually built the
+OSM-plus-live-data combination in a terminal.
