@@ -21,9 +21,13 @@ const USER_AGENT: &str = "terminal-ascii-city/0.1 (+https://github.com/katalystn
 /// [south, west, north, east] — same as upstream's `bbox` convention.
 pub type Bbox = [f64; 4];
 
-/// "Demo City (offline)" from `overpass.js` PRESETS — Chelsea/West Village,
-/// NYC. Kept identical to upstream's own demo box rather than picking a new
-/// one, so this is a known-good, previously-exercised query shape.
+/// "Demo City (offline)" from `overpass.js` PRESETS — Midtown South
+/// Manhattan, NYC: spans roughly the Flatiron District (SW corner, E 21st
+/// St) up through NoMad and Koreatown to Murray Hill and Tudor City (NE
+/// corner, E 43rd St). Confirmed against Nominatim reverse geocoding
+/// (2026-09-17), not assumed from the bbox's rough numbers. Kept identical to
+/// upstream's own demo box rather than picking a new one, so this is a
+/// known-good, previously-exercised query shape.
 pub const DEMO_BBOX: Bbox = [40.7400, -73.9900, 40.7520, -73.9750];
 
 #[derive(Deserialize)]
