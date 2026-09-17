@@ -93,7 +93,15 @@ fn sky_color(dir: Vec3) -> (u8, u8, u8) {
 }
 
 fn shade(base: (u8, u8, u8), brightness: f64, dist: f64) -> ((u8, u8, u8), char) {
-    let brightness = brightness.clamp(0.0, 1.0);
+    // Gamma-brighten the lighting term itself (not just the ambient floor,
+    // see the call site) before it drives either the colour or the glyph:
+    // without this, most facades not directly facing the fixed sun landed in
+    // the low-mid brightness range, which the density ramp renders as sparse
+    // '.'/':' on a near-black background — visually near-indistinguishable
+    // from unlit, even though the underlying colour wasn't actually dark.
+    // Confirmed as a real legibility problem from an actual screenshot
+    // (2026-09-17), not a style call.
+    let brightness = brightness.clamp(0.0, 1.0).powf(0.55);
     let (r, g, b) = base;
     let lit = (
         (r as f64 * brightness) as u8,
@@ -155,7 +163,11 @@ pub fn render_scene(frame: &mut Frame, area: Rect, camera: &Camera, world: &Worl
             let (color, glyph) = match cast(camera.pos, dir, &candidates, world) {
                 Some(hit) => {
                     let diffuse = hit.normal.dot(sun).max(0.0);
-                    let brightness = 0.35 + diffuse * 0.65;
+                    // Raised from 0.35: at that floor, any face not roughly
+                    // facing the fixed sun (most of them, in a real street
+                    // grid) read as near-black on screen. 0.55 keeps facing
+                    // variation visible while not losing unlit faces entirely.
+                    let brightness = 0.55 + diffuse * 0.45;
                     shade(hit.color, brightness, hit.dist)
                 }
                 None => {
