@@ -37,6 +37,10 @@ pub struct Road {
     /// OSM `name` tag — real streets in a surveyed area almost always have
     /// one, unlike buildings.
     pub name: Option<String>,
+    /// Raw OSM `highway` tag value (e.g. "primary", "footway") — kept for
+    /// per-class colouring on the map overview (`mapview::road_color`),
+    /// matching MapSCII's own convention of colouring streets by class.
+    pub class: String,
 }
 
 /// A street lamp, placed along a road's edge. Not from OSM data (the demo

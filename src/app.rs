@@ -35,6 +35,12 @@ pub struct App {
     /// mapscii... at a high resolution." Movement keys keep working while
     /// it's up (the player marker moves live), same as a real GPS view.
     pub show_map: bool,
+    /// Map zoom: `None` fits the whole loaded extent (the original overview);
+    /// `Some(radius_metres)` is a local view centred on the camera. Added
+    /// after user feedback that the whole-extent view wasn't "recognizable on
+    /// a house orientation basis" — at whole-city scale a house is a dot or
+    /// two, not a shape you can match to real life. `[`/`]` zoom out/in.
+    pub map_zoom_m: Option<f64>,
 }
 
 impl App {
@@ -87,6 +93,7 @@ impl App {
             running: true,
             show_labels: false,
             show_map: false,
+            map_zoom_m: None,
         }
     }
 
@@ -115,6 +122,23 @@ impl App {
             KeyCode::Char('m') => {
                 self.show_map = !self.show_map;
                 debug!("map overview toggled: {}", self.show_map);
+            }
+            KeyCode::Char(']') => {
+                // First press zooms in from the whole-extent overview to a
+                // ~240m local radius (roughly a few blocks); each further
+                // press halves it, down to a 15m floor.
+                self.map_zoom_m = Some((self.map_zoom_m.unwrap_or(240.0) * 0.6).max(15.0));
+                debug!("map zoom in: {:?}", self.map_zoom_m);
+            }
+            KeyCode::Char('[') => {
+                // Past ~3km, "zoomed out" and "whole extent" are the same
+                // thing for anything this project loads, so snap back to the
+                // overview instead of a pointlessly large local radius.
+                self.map_zoom_m = self.map_zoom_m.and_then(|r| {
+                    let next = r / 0.6;
+                    (next < 3000.0).then_some(next)
+                });
+                debug!("map zoom out: {:?}", self.map_zoom_m);
             }
             KeyCode::Char('q') | KeyCode::Esc => {
                 debug!("quit requested");

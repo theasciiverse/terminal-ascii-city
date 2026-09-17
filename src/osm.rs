@@ -543,6 +543,7 @@ pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
                 drivable: roadgraph::is_drivable(class, &el.tags),
                 oneway: roadgraph::one_way(&el.tags),
                 name: el.tags.get("name").cloned(),
+                class: class.to_string(),
             });
             continue;
         }
