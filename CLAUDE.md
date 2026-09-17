@@ -109,6 +109,18 @@ combination (real OSM geometry + live data layers + true terminal rendering) is 
 `psmux/TerminalMap` is the closest relative technically (real OSM in braille/ASCII, MIT) but is a
 2D map viewer, not a first-person walker.
 
+## Running with a different city
+
+```bash
+./terminal-ascii-city                  # default: Midtown South Manhattan (DEMO_BBOX)
+./terminal-ascii-city manhattan        # or tokyo / london / paris / demo — see osm::PRESETS
+./terminal-ascii-city procedural       # explicit choice, skips Overpass entirely, instant launch
+./terminal-ascii-city 48.8566,2.3522   # lat,lon — builds a ~1.2km box around the point
+./terminal-ascii-city 40.74,-73.99,40.75,-73.97   # explicit s,w,n,e bbox
+```
+
+Invalid input warns and falls back to the default rather than failing. See `osm::resolve_city`.
+
 ## Controls (current)
 
 | Key | Action |
@@ -156,7 +168,7 @@ just reading the code:
 `src/osm.rs`: same core Overpass query as `overpass.js` (buildings/streets/signal nodes in one
 request), same demo-city bbox, same endpoint fallback list, real header requirements confirmed by
 hand with `curl` first (`Content-Type`/`User-Agent`/`Accept` all required — a bare `curl
---data-urlencode` alone gets a 406). `osm::load_demo_city()` fetches, keeps only `building`-tagged
+--data-urlencode` alone gets a 406). `osm::load_city()` fetches, keeps only `building`-tagged
 ways (relations/multipolygons not yet handled — logged, skipped), and collapses each real footprint
 polygon to its axis-aligned bounding box using `osm.js`'s exact projection constants and
 height/material tag logic (see "Key source files"). `App::new` tries this first, falls back to the
@@ -186,7 +198,7 @@ Not done from `osm.js` yet: the street/highway ways and signal nodes are fetched
 (no road graph, no street polygons — ground is still a flat placeholder color in OSM mode), and
 multipolygon (relation) buildings are skipped rather than assembled from their member rings. Real
 footprint shapes (vs. bounding boxes) also not attempted — see the file-level doc comment on
-`osm::load_demo_city` for why that's a deliberate simplification, not an oversight.
+`osm::load_city` for why that's a deliberate simplification, not an oversight.
 
 ### Phase 3 — Traffic graph, signals, real day/night ✓ DONE
 `src/astro.rs`: direct port of `astro.js`'s `julianDay`/`sunPos`/`lst`/`altAz` — real sun altitude
@@ -247,14 +259,16 @@ async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compo
 
 ## Open questions / next steps
 
-- [x] Overpass query scope for v1 — hardcoded demo city bbox, done; city-picker still later
+- [x] Overpass query scope for v1 — hardcoded demo city bbox, done
 - [x] Traffic-signal phase math and directed graph — done, see Phase 3
 - [x] Real day/night — done without `chrono-tz`, see Phase 3
-- [ ] Async network strategy: Phase 2 blocks at startup only (before the render loop begins), which
-      sidesteps rather than answers the original concern — a real city-picker (switching bbox at
-      runtime) will need actual background fetch + cache, not a bigger blocking call
+- [x] City picker — done (2026-09-17), see "Running with a different city" above. Startup-time only
+      (a CLI argument), not a runtime switch while playing — see the async item right below, still open
+- [ ] Async network strategy: still blocks at startup only (before the render loop begins). The city
+      picker answers "pick a different city" but not "switch cities without restarting" — that would
+      need actual background fetch + cache, not a bigger blocking call
 - [ ] Real footprint polygons (and multipolygon/relation buildings) instead of bounding boxes —
-      `osm::load_demo_city`'s doc comment has the reasoning for deferring this
+      `osm::load_city`'s doc comment has the reasoning for deferring this
 - [ ] Real street *polygons* (actual road surface shape) rather than a distance-to-centreline-plus-
       width approximation — good enough for now, but doesn't handle real intersections' actual paved
       area or curves precisely

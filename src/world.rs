@@ -119,7 +119,7 @@ impl World {
 
     /// A fixed, finite world loaded from real data (currently: an OSM extract
     /// collapsed to building bounding boxes, real street geometry, and a
-    /// signal-junction graph — see `osm::load_demo_city`). No hashing, no
+    /// signal-junction graph — see `osm::load_city`). No hashing, no
     /// regeneration: everything is exactly what was fetched.
     #[allow(clippy::too_many_arguments)]
     pub fn from_osm(
