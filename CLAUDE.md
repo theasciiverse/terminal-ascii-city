@@ -229,6 +229,22 @@ at 5.8-7.5ms/frame in the same dense area, still well inside the 33ms budget.
 ADS-B, USGS earthquakes, DeFlock, Radio Browser — background-fetched (see open question below on
 async strategy), HUD overlay adapted from terminal-orbit's `hud/panels.rs` compositor pattern.
 
+### Post-Phase-3 UX fixes (not a phase, small user-reported fixes)
+- Startup showed a blank alternate screen for the whole blocking Overpass fetch (up to ~50s worst
+  case), easy to mistake for a hang or a compile step (a user asked exactly that). Fixed with an
+  immediate "Loading city data..." message before the blocking call.
+- Traffic signal lights used `'@'`, which is also the top of the ASCII luminance ramp — a sunlit
+  wall could render as `'@'` too, so a colored signal light was easy to lose among ordinary bright
+  surfaces (visible in a user screenshot). Switched to a full block `'█'`, matching
+  `trafficlights.js`'s own reasoning for the same choice.
+- Added street/building name labels (`N` toggle, off by default) — real OSM `name` tags were
+  already fetched and unused. Caught a real bug while verifying: anchoring a street's label at its
+  way's geometric midpoint could put it 100+m from the camera even when the camera was right next
+  to one end of a long way; fixed by anchoring at the nearest point along the road instead.
+- Added a north-up minimap (small circular radar, top-right corner) per user request for something
+  to orient by — nearby streets/buildings/signal-junction phases, an `N` marker, an 8-way heading
+  arrow. Always on (no toggle yet).
+
 ## Open questions / next steps
 
 - [x] Overpass query scope for v1 — hardcoded demo city bbox, done; city-picker still later
