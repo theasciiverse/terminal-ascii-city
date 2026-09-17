@@ -29,12 +29,19 @@ fn main() -> io::Result<()> {
     env_logger::init();
     debug!("terminal-ascii-city starting");
 
+    // Optional city selection: a preset name (manhattan/tokyo/london/paris/
+    // demo), "procedural", "lat,lon", or an explicit "s,w,n,e" bbox. No
+    // argument keeps the original default (Midtown South Manhattan). User
+    // request, 2026-09-17: "can I select another map to go to?"
+    let city_arg = std::env::args().nth(1);
+    let city = osm::resolve_city(city_arg.as_deref());
+
     enable_raw_mode()?;
     io::stdout().execute(EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run(&mut terminal);
+    let result = run(&mut terminal, city);
 
     disable_raw_mode()?;
     io::stdout().execute(LeaveAlternateScreen)?;
@@ -42,25 +49,28 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, city: osm::CitySelection) -> io::Result<()> {
     // App::new() blocks on the Overpass fetch — measured anywhere from ~5s
     // (healthy mirror) to ~50s (falling through dead ones) before it returns.
     // Without this, the terminal sits on a blank alternate screen that whole
     // time with zero feedback, easy to mistake for a hang or a compile step
     // (confirmed: a user asked exactly that, 2026-09-17). Draw something
-    // before making the blocking call, not after.
-    terminal.draw(|f| {
-        let area = f.area();
-        let msg = Paragraph::new(
-            "Loading city data from OpenStreetMap...\n\n\
-             (falls back to a procedural city if Overpass is unreachable — \
-             can take up to ~50s)",
-        )
-        .alignment(Alignment::Center);
-        f.render_widget(msg, area);
-    })?;
+    // before making the blocking call, not after — skipped entirely for an
+    // explicit procedural choice, which needs no network call at all.
+    if let osm::CitySelection::Bbox(_, label) = &city {
+        terminal.draw(|f| {
+            let area = f.area();
+            let msg = Paragraph::new(format!(
+                "Loading {label} from OpenStreetMap...\n\n\
+                 (falls back to a procedural city if Overpass is unreachable — \
+                 can take up to ~50s)"
+            ))
+            .alignment(Alignment::Center);
+            f.render_widget(msg, area);
+        })?;
+    }
 
-    let mut app = App::new(1);
+    let mut app = App::new(1, city);
     let mut last_snapshot = Instant::now();
 
     let mut last_render_ms = 0.0;

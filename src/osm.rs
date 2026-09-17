@@ -31,6 +31,75 @@ pub type Bbox = [f64; 4];
 /// known-good, previously-exercised query shape.
 pub const DEMO_BBOX: Bbox = [40.7400, -73.9900, 40.7520, -73.9750];
 
+/// Named presets — same bboxes `overpass.js::PRESETS` ships (its own `demo`
+/// entry is `DEMO_BBOX` above). ~1.2km a side, small enough for Overpass to
+/// answer in a few seconds, big enough to walk around in.
+const PRESETS: &[(&str, Bbox)] = &[
+    ("manhattan", [40.7466, -73.9900, 40.7576, -73.9750]),
+    ("tokyo", [35.6870, 139.6970, 35.6980, 139.7120]),
+    ("london", [51.5100, -0.0920, 51.5210, -0.0760]),
+    ("paris", [48.8580, 2.3300, 48.8690, 2.3460]),
+    ("demo", DEMO_BBOX),
+];
+
+/// What to load, resolved from a CLI argument. `Procedural` is an explicit
+/// choice (skip Overpass entirely, matching upstream's "Procedural City"
+/// picker option) — distinct from a fetch that was attempted and fell back.
+pub enum CitySelection {
+    Procedural,
+    Bbox(Bbox, String),
+}
+
+/// Same span logic as `overpass.js::boxAround`/`DEFAULT_SPAN_DEG`: a box
+/// built around a point, kept roughly square on the ground (not in degrees)
+/// by widening the longitude half-span as latitude approaches the poles.
+fn box_around(lat: f64, lon: f64) -> Bbox {
+    const SPAN_DEG: f64 = 0.011;
+    let half = SPAN_DEG / 2.0;
+    let lon_half = half / (lat.to_radians().cos()).max(0.2);
+    [lat - half, lon - lon_half, lat + half, lon + lon_half]
+}
+
+fn valid_bbox([s, w, n, e]: Bbox) -> bool {
+    s.abs() <= 90.0 && n.abs() <= 90.0 && w.abs() <= 180.0 && e.abs() <= 180.0 && n > s && e > w
+}
+
+/// Resolve a `--city` CLI argument (a preset name, "lat,lon", or an explicit
+/// "s,w,n,e" bbox) into what to load. `None` (no argument given) resolves to
+/// `DEMO_BBOX`, the existing default — running with no arguments keeps
+/// behaving exactly as before this feature existed.
+pub fn resolve_city(arg: Option<&str>) -> CitySelection {
+    let Some(arg) = arg else {
+        return CitySelection::Bbox(DEMO_BBOX, "Midtown South Manhattan (default)".to_string());
+    };
+    let trimmed = arg.trim();
+
+    if trimmed.eq_ignore_ascii_case("procedural") {
+        return CitySelection::Procedural;
+    }
+    for &(name, bbox) in PRESETS {
+        if trimmed.eq_ignore_ascii_case(name) {
+            return CitySelection::Bbox(bbox, name.to_string());
+        }
+    }
+
+    let nums: Vec<f64> = trimmed.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    if nums.len() == 4 {
+        let bbox = [nums[0], nums[1], nums[2], nums[3]];
+        if valid_bbox(bbox) {
+            return CitySelection::Bbox(bbox, trimmed.to_string());
+        }
+    } else if nums.len() == 2 {
+        let bbox = box_around(nums[0], nums[1]);
+        if valid_bbox(bbox) {
+            return CitySelection::Bbox(bbox, format!("{},{}", nums[0], nums[1]));
+        }
+    }
+
+    warn!("osm: could not parse city argument {trimmed:?} (want a preset name, \"lat,lon\", or \"s,w,n,e\"), using the default");
+    CitySelection::Bbox(DEMO_BBOX, "Midtown South Manhattan (default)".to_string())
+}
+
 #[derive(Deserialize)]
 struct OverpassResponse {
     #[serde(default)]
@@ -352,8 +421,10 @@ pub struct DemoCity {
     pub lon0: f64,
 }
 
-/// Fetch the demo city and turn it into renderable geometry: building boxes,
-/// road/sidewalk surfaces, street lamps, and a signal-junction graph.
+/// Fetch a city bbox and turn it into renderable geometry: building boxes,
+/// road/sidewalk surfaces, street lamps, and a signal-junction graph. `bbox`
+/// comes from `resolve_city` — was hardcoded to `DEMO_BBOX` until the city-
+/// picker (user request, 2026-09-17: "can I select another map to go to?").
 ///
 /// Each building's real footprint polygon is collapsed to its axis-aligned
 /// bounding box — real position, real height, real material, but a box
@@ -362,9 +433,9 @@ pub struct DemoCity {
 /// not a port of upstream's actual per-cell rasterization — `OsmWorld`'s
 /// rasterization loop in `osm.js` (~700 lines, not yet read in full) is the
 /// real thing to port when true footprint shapes are worth the render cost.
-pub fn load_demo_city() -> Result<DemoCity, String> {
-    let elements = fetch_elements(DEMO_BBOX)?;
-    let projection = Projection::for_bbox(DEMO_BBOX);
+pub fn load_city(bbox: Bbox) -> Result<DemoCity, String> {
+    let elements = fetch_elements(bbox)?;
+    let projection = Projection::for_bbox(bbox);
 
     let mut buildings = Vec::new();
     let mut skipped_relations = 0;
@@ -460,7 +531,7 @@ pub fn load_demo_city() -> Result<DemoCity, String> {
         lamps.len(),
     );
 
-    let [s, w, n, e] = DEMO_BBOX;
+    let [s, w, n, e] = bbox;
     Ok(DemoCity {
         buildings,
         roads,

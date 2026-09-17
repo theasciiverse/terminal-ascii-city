@@ -33,28 +33,37 @@ pub struct App {
 }
 
 impl App {
-    /// Tries the real Overpass demo-city bbox first (Phase 2); falls back to
-    /// the infinite procedural placeholder on any fetch/parse failure, same
-    /// resilience philosophy `overpass.js` documents ("press P for the
-    /// procedural city") rather than a hard failure to launch.
-    pub fn new(seed: u64) -> Self {
-        let (world, spawn) = match osm::load_demo_city() {
-            Ok(city) if !city.buildings.is_empty() => {
-                debug!("osm: loaded {} buildings for the demo city", city.buildings.len());
-                let spawn = osm::find_open_spawn(&city.buildings);
-                (
-                    World::from_osm(city.buildings, city.roads, city.lamps, city.road_graph, city.lat0, city.lon0),
-                    spawn,
-                )
-            }
-            Ok(_) => {
-                warn!("osm: demo city query returned no buildings, falling back to procedural");
+    /// `city` comes from `osm::resolve_city` (a CLI argument — preset name,
+    /// "lat,lon", or explicit bbox; see CLAUDE.md and the city-picker user
+    /// request, 2026-09-17). `CitySelection::Procedural` is an explicit
+    /// choice and skips Overpass entirely; a bbox is tried first and falls
+    /// back to the infinite procedural placeholder on any fetch/parse
+    /// failure, same resilience philosophy `overpass.js` documents ("press P
+    /// for the procedural city") rather than a hard failure to launch.
+    pub fn new(seed: u64, city: osm::CitySelection) -> Self {
+        let (world, spawn) = match city {
+            osm::CitySelection::Procedural => {
+                debug!("osm: procedural city explicitly selected, skipping Overpass");
                 (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
             }
-            Err(e) => {
-                warn!("osm: could not load demo city ({e}), falling back to procedural");
-                (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
-            }
+            osm::CitySelection::Bbox(bbox, label) => match osm::load_city(bbox) {
+                Ok(city) if !city.buildings.is_empty() => {
+                    debug!("osm: loaded {} buildings for {label}", city.buildings.len());
+                    let spawn = osm::find_open_spawn(&city.buildings);
+                    (
+                        World::from_osm(city.buildings, city.roads, city.lamps, city.road_graph, city.lat0, city.lon0),
+                        spawn,
+                    )
+                }
+                Ok(_) => {
+                    warn!("osm: {label} query returned no buildings, falling back to procedural");
+                    (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
+                }
+                Err(e) => {
+                    warn!("osm: could not load {label} ({e}), falling back to procedural");
+                    (World::new(seed), Vec3::new(0.0, EYE_HEIGHT, 0.0))
+                }
+            },
         };
         let camera = Camera::new(spawn, 0.0, 0.0, 70.0, 1.0);
         debug!("world ready: procedural={} buildings={}", world.procedural, world.buildings.len());
