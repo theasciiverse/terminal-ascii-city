@@ -10,7 +10,7 @@ use crate::signals;
 use crate::world::{GreenKind, World};
 
 /// Road colour by real OSM highway class, matching MapSCII's own convention
-/// of colouring streets by class rather than one flat tone — user feedback,
+/// of colouring streets by class rather than one flat tone, user feedback,
 /// 2026-09-17, sharing an actual MapSCII screenshot as the target look.
 fn road_color(class: &str, drivable: bool) -> (u8, u8, u8) {
     match class {
@@ -32,19 +32,19 @@ fn road_color(class: &str, drivable: bool) -> (u8, u8, u8) {
 }
 
 /// A full-screen, north-up overview of the *entire* loaded city at once (not
-/// just a local radius like the minimap) — toggled with `M`. User request,
+/// just a local radius like the minimap), toggled with `M`. User request,
 /// 2026-09-17: "a switch over to a full map overview a la mapscii... at a
 /// high resolution."
 ///
 /// Braille dot resolution (2x4 sub-cell dots per terminal character) for real
 /// map detail, matching MapSCII's own technique and reusing the exact
 /// `drawille` dependency `terminal-orbit` already proved out for wireframe
-/// rendering — this is the moment CLAUDE.md's open item ("add drawille when
+/// rendering, this is the moment CLAUDE.md's open item ("add drawille when
 /// street/edge wireframe overlays are actually needed") arrives.
 ///
 /// `drawille::Canvas` only tracks on/off dots, no colour, so a parallel
 /// per-character-cell colour map is kept alongside it (last write per cell
-/// wins — acceptable for an overview, not meant to be pixel-perfect).
+/// wins, acceptable for an overview, not meant to be pixel-perfect).
 pub fn render_map_view(
     buf: &mut Buffer,
     area: Rect,
@@ -82,20 +82,24 @@ pub fn render_map_view(
         };
         let (x0, y0) = to_dot(g.min_x, g.min_z);
         let (x1, y1) = to_dot(g.max_x, g.max_z);
-        let (xlo, xhi) = (x0.min(x1), x0.max(x1));
-        let (ylo, yhi) = (y0.min(y1), y0.max(y1));
+        let (xlo, xhi) = (x0.min(x1).max(0), x0.max(x1).min(w_dots as i64));
+        let (ylo, yhi) = (y0.min(y1).max(0), y0.max(y1).min(h_dots as i64));
         let mut yy = ylo;
         while yy <= yhi {
             let mut xx = xlo;
             while xx <= xhi {
-                set_dot(&mut canvas, &mut colors, w_dots, h_dots, xx, yy, color);
+                let wx = center_x + (xx as f64 - w_dots as f64 / 2.0) * metres_per_dot;
+                let wz = center_z - (yy as f64 - h_dots as f64 / 2.0) * metres_per_dot;
+                if g.contains(wx, wz) {
+                    set_dot(&mut canvas, &mut colors, w_dots, h_dots, xx, yy, color);
+                }
                 xx += 2;
             }
             yy += 2;
         }
     }
 
-    // Roads as connected lines along the real polyline, not just points —
+    // Roads as connected lines along the real polyline, not just points, 
     // this and the building outlines below are what makes it read as an
     // actual map rather than a scatter plot. Coloured by real highway class.
     for r in &world.roads {
@@ -107,22 +111,25 @@ pub fn render_map_view(
         }
     }
 
-    // Buildings as real footprint-bbox outlines, not single dots — matches
+    // Buildings as real footprint-bbox outlines, not single dots, matches
     // the same box simplification used everywhere else in this project. One
     // flat muted tone, not each building's real material colour: several
     // real MapSCII screenshots the user shared all use a single uniform
-    // building tone even at close zoom — per-building colour variety turned
+    // building tone even at close zoom, per-building colour variety turned
     // the whole-city view into a distracting multicoloured blob, and the
     // corrected direction (confirmed against the references) is that colour
     // is reserved for roads/water/parks/labels, not building fill.
     const BUILDING_COLOR: (u8, u8, u8) = (200, 180, 130);
     for b in &world.buildings {
-        let (x0, y0) = to_dot(b.min.x, b.min.z);
-        let (x1, y1) = to_dot(b.max.x, b.max.z);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y0, x1, y0, BUILDING_COLOR);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y0, x1, y1, BUILDING_COLOR);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x1, y1, x0, y1, BUILDING_COLOR);
-        plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y1, x0, y0, BUILDING_COLOR);
+        for ring in &b.rings {
+            for i in 0..ring.len() {
+                let (ax, az) = ring[i];
+                let (bx, bz) = ring[(i + 1) % ring.len()];
+                let (x0, y0) = to_dot(ax, az);
+                let (x1, y1) = to_dot(bx, bz);
+                plot_line(&mut canvas, &mut colors, w_dots, h_dots, x0, y0, x1, y1, BUILDING_COLOR);
+            }
+        }
     }
 
     // Signal junctions, coloured by their real live phase.
@@ -135,7 +142,7 @@ pub fn render_map_view(
     }
 
     // Player marker plus a short heading tick, since the map is north-up
-    // (not heading-up) — same reasoning as the minimap's own arrow.
+    // (not heading-up), same reasoning as the minimap's own arrow.
     let (px, py) = to_dot(camera.pos.x, camera.pos.z);
     let hx = px + (camera.yaw.cos() * 6.0).round() as i64;
     let hy = py - (camera.yaw.sin() * 6.0).round() as i64;
@@ -151,7 +158,7 @@ pub fn render_map_view(
                 break;
             }
             if ch == '\u{2800}' {
-                continue; // blank braille pattern — nothing set in this cell
+                continue; // blank braille pattern, nothing set in this cell
             }
             let color = colors.get(&(cx as u16, cy as u16)).copied().unwrap_or((140, 140, 140));
             if let Some(cell) = buf.cell_mut(Position { x: area.x + cx as u16, y: area.y + cy as u16 }) {
@@ -164,7 +171,7 @@ pub fn render_map_view(
 
     // Street/place labels, matching MapSCII's own look (it labels streets
     // directly on the map, e.g. "Häggvik" in the reference screenshot the
-    // user shared). Only at an actual zoomed-in level — at whole-city scale
+    // user shared). Only at an actual zoomed-in level, at whole-city scale
     // this would be hundreds of overlapping names, not a readable map.
     if zoom_m.is_some() {
         let label_color = Style::default().fg(Color::Rgb(225, 195, 130));
@@ -200,11 +207,11 @@ pub fn render_map_view(
         }
     }
 
-    // Place names (suburb/town/village/neighbourhood) — shown at *every* zoom
+    // Place names (suburb/town/village/neighbourhood), shown at *every* zoom
     // level, unlike street names above. User feedback with a real MapSCII
     // screenshot: a place name printed on the map ("Häggvik") is the actual
     // thing that makes an overview recognizable ("this I can orientate by"),
-    // not the street pattern alone — a real place is worth the clutter risk
+    // not the street pattern alone, a real place is worth the clutter risk
     // that street names don't justify at whole-city scale.
     let place_color = Style::default().fg(Color::Rgb(230, 120, 110));
     for p in &world.places {
@@ -224,7 +231,7 @@ pub fn render_map_view(
 }
 
 /// The world (x, z) position under a clicked screen cell, using the same
-/// view mapping `render_map_view` just drew with — for click-to-travel (user
+/// view mapping `render_map_view` just drew with, for click-to-travel (user
 /// request, 2026-09-17: "click here with a mouse, and I am dropped in the
 /// place"). Must be called with the exact same `area`/`zoom_m` the last
 /// `render_map_view` call used, or the click will map to the wrong spot.
@@ -238,12 +245,12 @@ pub fn screen_to_world(camera: &Camera, world: &World, zoom_m: Option<f64>, area
     (center_x + dx * metres_per_dot, center_z + dz * metres_per_dot)
 }
 
-/// Shared view-mapping math between rendering and `screen_to_world` — they
+/// Shared view-mapping math between rendering and `screen_to_world`, they
 /// must agree exactly, or a click would land somewhere other than where it
 /// visibly was on screen.
 fn compute_view(camera: &Camera, world: &World, zoom_m: Option<f64>, w_dots: u32, h_dots: u32) -> (f64, f64, f64) {
     // `zoom_m` (set/cleared with `[`/`]`, see App::on_key) is a local radius
-    // around the camera — the whole-extent overview alone turned out not to
+    // around the camera, the whole-extent overview alone turned out not to
     // be "recognizable on a house orientation basis" (real user feedback,
     // 2026-09-17): at whole-city scale, an individual house is a dot or two,
     // not a shape you could match to real life. `None` keeps the original
@@ -280,7 +287,7 @@ fn on_screen_cell((dx, dy): (i64, i64), w_dots: u32, h_dots: u32) -> Option<(u16
     Some(((dx / 2) as u16, (dy / 4) as u16))
 }
 
-/// Bounding box of everything real in the world (buildings + road points) —
+/// Bounding box of everything real in the world (buildings + road points), 
 /// `None` for the procedural world, which has no finite extent.
 fn world_extent(world: &World) -> Option<(f64, f64, f64, f64)> {
     let mut min_x = f64::INFINITY;
@@ -327,7 +334,7 @@ fn set_dot(
 }
 
 /// Simple stepped-interpolation line (not Bresenham, but dense enough at dot
-/// resolution) — needed instead of `drawille::Canvas::line` because that
+/// resolution), needed instead of `drawille::Canvas::line` because that
 /// doesn't expose which dots it touched, and colour tracking needs exactly
 /// that.
 #[allow(clippy::too_many_arguments)]

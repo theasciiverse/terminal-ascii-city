@@ -8,9 +8,9 @@ use crate::world::Road;
 /// may be a bridge/tunnel and must not become a junction.
 ///
 /// Scoped down from the original for this phase: no `positionOnEdge` (that's
-/// for routing vehicles along edges, and there are no moving vehicles yet —
+/// for routing vehicles along edges, and there are no moving vehicles yet, 
 /// `src/agents.js` is still unread, see CLAUDE.md), and junction "arms" are
-/// deduplicated by target node only, not by street name — the original also
+/// deduplicated by target node only, not by street name, the original also
 /// dedups by name (`nodeId:nameId`) so a labelled junction doesn't show two
 /// heads for one visually-continuous road; without name/label rendering
 /// there's nothing that distinction is protecting yet.
@@ -29,7 +29,7 @@ pub struct Approach {
 pub struct SignalJunction {
     pub x: f64,
     pub z: f64,
-    /// Stable per-junction phase offset so junctions don't blink in unison —
+    /// Stable per-junction phase offset so junctions don't blink in unison, 
     /// same reasoning as `trafficlights.js`'s `jn.id * 0.17`.
     pub offset: f64,
     pub approaches: Vec<Approach>,
@@ -38,7 +38,7 @@ pub struct SignalJunction {
 pub struct RoadGraph {
     /// Kept even though nothing reads it yet: it's already computed as part
     /// of building `signal_junctions` (the edges/approaches are derived from
-    /// it), and future vehicle routing will need it — cheaper to keep than to
+    /// it), and future vehicle routing will need it, cheaper to keep than to
     /// re-derive later.
     #[allow(dead_code)]
     pub nodes: Vec<Node>,
@@ -51,7 +51,7 @@ const NON_DRIVABLE: &[&str] = &[
 ];
 
 /// Node identity key: a real OSM node id when we have one, else a quantized
-/// position — same fallback `roadgraph.js::nodeKey` uses for geometry without
+/// position, same fallback `roadgraph.js::nodeKey` uses for geometry without
 /// retained node ids.
 #[derive(PartialEq, Eq, Hash, Clone)]
 enum NodeKey {
@@ -75,7 +75,7 @@ struct EdgeEnd {
 
 /// A signal is placed at an OSM node id in `signal_node_ids`, or (fallback,
 /// for geometry without retained node ids) within 0.75m of a raw signal
-/// point — same threshold `roadgraph.js::signalNear` uses.
+/// point, same threshold `roadgraph.js::signalNear` uses.
 pub fn build(roads: &[Road], signal_node_ids: &[u64], signal_points: &[(f64, f64)]) -> RoadGraph {
     let mut nodes: Vec<Node> = Vec::new();
     let mut by_key: HashMap<NodeKey, usize> = HashMap::new();
@@ -143,7 +143,7 @@ pub fn build(roads: &[Road], signal_node_ids: &[u64], signal_points: &[(f64, f64
         }
         // One approach per distinct neighbour, direction pointing away from
         // this junction along the road (matches `roadgraph.js`'s arms map,
-        // minus the name-based dedup — see the module doc comment).
+        // minus the name-based dedup, see the module doc comment).
         let mut approaches: Vec<Approach> = Vec::new();
         let mut seen_targets: Vec<usize> = Vec::new();
         for &e in &outgoing[node_idx] {
@@ -170,7 +170,7 @@ pub fn build(roads: &[Road], signal_node_ids: &[u64], signal_points: &[(f64, f64
             continue;
         }
 
-        // Alternate signal groups from the approach bearings — same as
+        // Alternate signal groups from the approach bearings, same as
         // `roadgraph.js::assignGroups`: within ~45 degrees of the first
         // approach (or its reverse) is group 0, everything else is group 1.
         let (rx, rz) = (approaches[0].dx, approaches[0].dz);
@@ -188,7 +188,53 @@ pub fn build(roads: &[Road], signal_node_ids: &[u64], signal_points: &[(f64, f64
     }
 
     debug_assert!(nodes.len() == outgoing.len() && nodes.len() == incoming.len());
+    let signal_junctions = merge_junctions(signal_junctions);
     RoadGraph { nodes, signal_junctions }
+}
+
+/// OSM often maps one intersection as several signal nodes (one per
+/// carriageway, or one per stop line). Drawn as they are, a crossing gets a
+/// thicket of poles showing every phase at once. Signal nodes closer than
+/// 18 m become one junction at their centroid: approaches on a bearing it
+/// already has are dropped, and new ones join the group of the axis they
+/// run along, so the whole intersection runs one cycle.
+fn merge_junctions(list: Vec<SignalJunction>) -> Vec<SignalJunction> {
+    const R2: f64 = 18.0 * 18.0;
+    let mut out: Vec<(SignalJunction, f64, f64, f64)> = Vec::new();
+    for jn in list {
+        let hit = out.iter().position(|(_, sx, sz, n)| {
+            let (cx, cz) = (sx / n, sz / n);
+            (cx - jn.x).powi(2) + (cz - jn.z).powi(2) < R2
+        });
+        match hit {
+            None => {
+                let (x, z) = (jn.x, jn.z);
+                out.push((jn, x, z, 1.0));
+            }
+            Some(i) => {
+                let (k, sx, sz, n) = &mut out[i];
+                *sx += jn.x;
+                *sz += jn.z;
+                *n += 1.0;
+                let (rx, rz) = (k.approaches[0].dx, k.approaches[0].dz);
+                for a in jn.approaches {
+                    if k.approaches.iter().any(|b| b.dx * a.dx + b.dz * a.dz > 0.9) {
+                        continue;
+                    }
+                    let dot = rx * a.dx + rz * a.dz;
+                    let group = if dot.abs() >= std::f64::consts::FRAC_1_SQRT_2 { 0 } else { 1 };
+                    k.approaches.push(Approach { dx: a.dx, dz: a.dz, group });
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(mut k, sx, sz, n)| {
+            k.x = sx / n;
+            k.z = sz / n;
+            k
+        })
+        .collect()
 }
 
 pub fn is_drivable(highway_class: &str, tags: &std::collections::HashMap<String, String>) -> bool {
@@ -202,7 +248,7 @@ pub fn is_drivable(highway_class: &str, tags: &std::collections::HashMap<String,
     true
 }
 
-/// -1 / 0 / +1 — same convention as `roadgraph.js::oneWay`.
+/// -1 / 0 / +1, same convention as `roadgraph.js::oneWay`.
 pub fn one_way(tags: &std::collections::HashMap<String, String>) -> i8 {
     match tags.get("oneway").map(|s| s.as_str()) {
         Some("-1") => -1,

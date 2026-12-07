@@ -2,11 +2,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::math::Vec3;
 
-/// Real solar position — direct port of `astro.js`'s four functions
+/// Real solar position, direct port of `astro.js`'s four functions
 /// (`julianDay`, `sunPos`, `lst`, `altAz`), low-precision-almanac accuracy
 /// (sun position to within about a degree). Pure functions, no dependencies,
 /// same as upstream. Replaces the fixed sun direction the renderer used
-/// through Phase 2 — confirmed by the user's own feedback that the fixed
+/// through Phase 2, confirmed by the user's own feedback that the fixed
 /// angle read as permanent early-morning/dusk lighting ("feels like walking
 /// at night").
 const D2R: f64 = std::f64::consts::PI / 180.0;
@@ -43,7 +43,7 @@ fn lst(jd: f64, lon: f64) -> f64 {
 
 /// Equatorial to horizontal coordinates. `ra_h` in hours, everything else
 /// degrees. Returns (altitude, azimuth), azimuth measured from north,
-/// increasing eastward — same convention `astro.js::altAz` uses.
+/// increasing eastward, same convention `astro.js::altAz` uses.
 fn alt_az(ra_h: f64, dec_d: f64, jd: f64, lat: f64, lon: f64) -> (f64, f64) {
     let ra = ra_h * 15.0;
     let sid = lst(jd, lon) * 15.0;
@@ -59,13 +59,19 @@ fn alt_az(ra_h: f64, dec_d: f64, jd: f64, lat: f64, lon: f64) -> (f64, f64) {
 }
 
 /// Real sun direction (unit vector, pointing from the ground toward the sun)
-/// for `lat`/`lon`, right now. `x` = east, `y` = up, `z` = north — this
+/// for `lat`/`lon`, right now. `x` = east, `y` = up, `z` = north, this
 /// project's world-axis convention (see `osm::Projection`).
+#[allow(dead_code)]
 pub fn sun_direction_now(lat: f64, lon: f64) -> Vec3 {
     let unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
+    sun_direction_at(lat, lon, unix_secs)
+}
+
+/// As `sun_direction_now`, at `unix_secs`.
+pub fn sun_direction_at(lat: f64, lon: f64, unix_secs: f64) -> Vec3 {
     let jd = julian_day(unix_secs);
     let (ra, dec) = sun_pos(jd);
     let (alt, az) = alt_az(ra, dec, jd, lat, lon);
